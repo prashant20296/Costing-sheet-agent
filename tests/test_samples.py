@@ -91,3 +91,17 @@ def test_13091_matrix_total_with_markup_and_total_weight_column():
     assert s.total_weight_kg == pytest.approx(63156)
     assert not any(l.category == "final_total" for l in s.lines)
     assert "Total Weight" not in {l.component for l in s.lines}
+
+def test_13092_band_matrix_light_medium_heavy():
+    p = parse_workbook(_first("UEM_13092_2025_R2*Costing*.xlsx"))
+    s = next(x for x in p.scenarios if x.sheet == "Costing R1")
+    assert s.layout == "band_matrix"
+    assert s.final_total == pytest.approx(6008050)
+    assert s.total_weight_kg == pytest.approx(300000)
+    assert {l.component for l in s.lines} == {"Light", "Medium", "Heavy Steel"}
+    man = {l.component: l.rate for l in s.lines if l.label.startswith("Manhours")}
+    assert man == {"Light": 8.5, "Medium": 7.5, "Heavy Steel": 6.5}
+    weld = next(l for l in s.lines if l.label.startswith("Welding") and l.component == "Light")
+    assert weld.basis == "pct" and weld.formula_pcts == [8.0]
+    medium = sum(l.amount or 0 for l in s.lines if l.component == "Medium")
+    assert medium == pytest.approx(3635280)

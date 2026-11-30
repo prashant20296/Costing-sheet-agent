@@ -436,13 +436,85 @@ def _matrix_checks(sc: Scenario, comps: dict[int, str], comp_totals: dict[str, f
     if ft and sc.total_weight_kg:
         sc.totals["final_rate_per_kg"] = round(ft / sc.total_weight_kg, 2)
 
+# --------------------------------------------------------------------- band matrix layout
 
+def _find_band_header(rows: list[Row]):
+    """Header row where 'Qty.' repeats: one Qty / Unit Price / Total group per band (Light, Medium, Heavy)."""
+    for i in range(1, len(rows)):
+        low = {col: re.sub(r"\s+", " ", c.text.lower()) for col, c in rows[i].items() if c.is_text}
+        qty_cols = sorted(col for col, t in low.items() if re.fullmatch(r"qty\.?", t))
+        if len(qty_cols) < 2 or sum("unit price" in t for t in low.values()) < 2:
+            continue
+        above = {col: c.text for col, c in rows[i - 1].items() if c.is_text}
+        ends = qty_cols[1:] + [max(low) + 1]
+        bands = []
+        for n, (start, end) in enumerate(zip(qty_cols, ends), start=1):
+            group = {t: col for col, t in low.items() if start <= col < end}
+            bands.append({
+                "name": next((above[c] for c in sorted(above) if start <= c < end), f"band {n}"),
+                "qty": start,
+                "uom": next((col for t, col in group.items() if t in ("uom", "unit")), None),
+                "rate": next((col for t, col in group.items() if "unit price" in t), None),
+                "total": next((col for t, col in group.items() if "total" in t), None),
+            })
+        desc = next((col for col, t in low.items() if "description" in t), None)
+        return i, desc, bands
+    return None
+
+
+def parse_band_sheet(sheet: str, rows: list[Row], hdr) -> Scenario:
+    i0, desc_col, bands = hdr
+    sc = Scenario(sheet=sheet, layout="band_matrix")
+    first_uom = bands[0]["uom"]                     # only the first band has a UOM column
+    for row in rows[i0 + 1:]:
+        label = _txt(row, desc_col)
+        if not label:
+            continue
+        kind = classify_label(label)
+        if kind in TOTAL_KINDS:                     # 'Total Price in AED' row: band totals, then stop
+            for b in bands:
+                v = _num(row, b["total"])
+                if v is not None:
+                    sc.totals[f"band_total:{b['name']}"] = v
+            right = [c for col, c in sorted(row.items()) if c.is_num and col > bands[-1]["total"]]
+            sc.totals["final_total"] = float(right[0].value) if right else sum(
+                v for k, v in sc.totals.items() if k.startswith("band_total:"))
+            break
+        for b in bands:
+            qty, rate, amount = _num(row, b["qty"]), _num(row, b["rate"]), _num(row, b["total"])
+            if qty is None and rate is None and amount is None:
+                continue
+            uom = _txt(row, b["uom"] or first_uom)
+            line = CostLine(sheet=sheet, row=row[desc_col].row, label=label, category=kind,
+                            basis=basis_from_uom(uom), qty=qty, uom=uom, rate=rate, amount=amount,
+                            component=b["name"])
+            amt_cell, qty_cell = row.get(b["total"]), row.get(b["qty"])
+            line.formula_pcts = formula_percents(amt_cell.formula if amt_cell else None)
+            if line.formula_pcts and qty is None and rate is None:
+                line.basis = "pct"                  # e.g. welding = 8% of material + cutting cost
+            qty_pcts = formula_percents(qty_cell.formula if qty_cell else None)
+            if qty_pcts:
+                line.flags.append(f"qty is {qty_pcts[0]:g}% of another row ({qty_cell.formula})")
+            sc.lines.append(line)
+    sc.total_weight_kg = sum(l.qty or 0 for l in sc.lines if l.category == "material") or None
+    for b in bands:
+        want = sc.totals.get(f"band_total:{b['name']}")
+        got = sum(l.amount or 0 for l in sc.lines if l.component == b["name"])
+        if want is not None and abs(got - want) > 1:
+            sc.warnings.append(f"{b['name']}: lines sum to {got:,.2f} but band total is {want:,.2f}")
+    return sc
 # --------------------------------------------------------------------- entry points
 
 def parse_sheet(sheet: str, rows: list[Row]) -> Scenario:
     errors = [c for r in rows for c in r.values() if c.is_error]
     hdr = _find_matrix_header(rows)
-    sc = parse_matrix_sheet(sheet, rows, hdr) if hdr else parse_list_sheet(sheet, rows)
+    band = None if hdr else _find_band_header(rows)
+    if hdr:
+        sc = parse_matrix_sheet(sheet, rows, hdr)
+    elif band:
+        sc = parse_band_sheet(sheet, rows, band)
+    else:
+        sc = parse_list_sheet(sheet, rows)
     for c in errors:
         sc.warnings.append(f"{c.coord}: error value {c.value}")
     if not sc.lines and not sc.boq:
