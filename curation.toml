@@ -1,0 +1,52 @@
+# Known data problems, found while reviewing Package 8.
+# Inquiry ids and short notes only: no customer data.
+# action: exclude   = leave the inquiry out of training
+#         drop_band = ignore one band/component in its costing
+#         manual    = needs a person; the parser can't do it
+#         note      = keep, but remember this when learning
+
+[[issue]]
+inquiry = "13846"
+action = "drop_band"
+target = "Heavy Steel"
+note = "Heavy band is a leftover copied from 13092; the offer has no heavy steel"
+
+[[issue]]
+inquiry = "13318"
+action = "note"
+note = "Material rate blank: free-issue steel, UEM fabricates only"
+
+[[issue]]
+inquiry = "13269"
+action = "exclude"
+note = "GRP battery boxes: belongs to package 9"
+
+[[issue]]
+inquiry = "12641"
+action = "exclude"
+note = "Piping shop fabrication, rates per inch-dia: not structural"
+
+[[issue]]
+inquiry = "11635"
+action = "exclude"
+note = "Offer in the folder belongs to 11413"
+
+[[issue]]
+inquiry = "12667"
+action = "exclude"
+note = "Offer in the folder belongs to 12408"
+
+[[issue]]
+inquiry = "12072"
+action = "exclude"
+note = "Costing sheet reused from 11901"
+
+[[issue]]
+inquiry = "12958"
+action = "exclude"
+note = "Costing equals 12960 'With materials' (311,552.88)"
+
+[[issue]]
+inquiry = "12755"
+action = "manual"
+note = "Costing is STR_TQ-01_Supply+Fabrication.xlsx; not picked as costing sheet"
