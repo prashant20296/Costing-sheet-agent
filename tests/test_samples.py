@@ -9,7 +9,8 @@ from costing_agent.offer_reader import read_offer
 from costing_agent.parse_costing import parse_workbook
 from costing_agent.reconcile import reconcile
 
-ROOT = Path(os.environ.get("COSTING_SAMPLES", ""))
+_SAMPLES = os.environ.get("COSTING_SAMPLES")
+ROOT = Path(_SAMPLES) if _SAMPLES else Path("__no_samples__")
 pytestmark = pytest.mark.skipif(not ROOT.is_dir(), reason="COSTING_SAMPLES not set")
 
 
@@ -105,3 +106,9 @@ def test_13092_band_matrix_light_medium_heavy():
     assert weld.basis == "pct" and weld.formula_pcts == [8.0]
     medium = sum(l.amount or 0 for l in s.lines if l.component == "Medium")
     assert medium == pytest.approx(3635280)
+
+def test_11640_part_no_in_unlabelled_column():
+    p = parse_workbook(_first("UEM_10917*Costing*.xlsx"))
+    s = next(x for x in p.scenarios if x.sheet.strip() == "6 Module Support")
+    assert s.boq[0].part_no == "5680001"
+    assert sum(1 for b in s.boq if b.part_no) == len(s.boq)    # every line has one

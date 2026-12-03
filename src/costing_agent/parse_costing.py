@@ -89,6 +89,17 @@ def _row_formulas(row: Row, cols: set[int]) -> list[str]:
 
 
 # --------------------------------------------------------------------- list layouts
+_PART_NO = re.compile(r"\d{6,9}(?:[_-]\d{1,2})?")    # 5600004, or a variant like 5600004_2
+
+
+def _headerless_part(row: Row, inv: dict[str, int]) -> str | None:
+    """Part numbers often sit in an unlabelled column just left of the description."""
+    d = inv.get("description")
+    c = row.get(d - 1) if d else None
+    if c is None:
+        return None
+    s = str(int(c.value)) if c.is_num else c.text
+    return s if _PART_NO.fullmatch(s) else None
 
 def _parse_boq_row(sheet: str, row: Row, inv: dict[str, int]) -> BOQLine | None:
     tw, amt, tq = _num(row, inv.get("total_weight")), _num(row, inv.get("amount")), _num(row, inv.get("total_qty"))
@@ -101,7 +112,7 @@ def _parse_boq_row(sheet: str, row: Row, inv: dict[str, int]) -> BOQLine | None:
     return BOQLine(
         sheet=sheet, row=first.row, item_no=item_no,
         part_no=(str(int(_num(row, inv["part"]))) if inv.get("part") and _num(row, inv.get("part")) is not None
-                 else _txt(row, inv.get("part"))),
+                 else _txt(row, inv.get("part"))) or _headerless_part(row, inv),
         description=_txt(row, inv.get("description")), material=_txt(row, inv.get("material")),
         length=_num(row, inv.get("length")), width=_num(row, inv.get("width")),
         nos=_num(row, inv.get("nos")), qty=_num(row, inv.get("qty")), uom=_txt(row, inv.get("uom")),
