@@ -57,3 +57,22 @@ def test_layout_stats_and_report(tmp_path):
     text = csv_path.read_text(encoding="utf-8-sig")
     assert "inq_cost_list" in text and "not synced" in text
     assert "P1: no readable tab ['2']; errors ['4']" in md_path.read_text(encoding="utf-8")
+
+
+def test_shared_root_keeps_only_package_inquiries(tmp_path, monkeypatch):
+    from costing_agent import packages
+    from costing_agent.manifest import InquiryRow
+    root = tmp_path / "Inquiries"
+    for i in ("11001", "11002", "12001"):
+        (root / i).mkdir(parents=True)
+        (root / i / f"UEM_{i}_R0 - Costing Sheet.xlsx").write_bytes(b"x")
+    cfg = tmp_path / "packages.toml"
+    cfg.write_text('inventory = "inv.xlsx"\n'
+                   '[[package]]\nnumber = 1\nname = "A"\nroots = ["Inquiries"]\n'
+                   '[[package]]\nnumber = 8\nname = "B"\nroots = ["Inquiries"]\n', encoding="utf-8")
+    inv = {"11001": InquiryRow("11001", package="1 A"), "11002": InquiryRow("11002", package="1 A"),
+           "12001": InquiryRow("12001", package="8 B")}
+    monkeypatch.setattr("costing_agent.manifest.read_inventory", lambda path, prefix=None: inv)
+    csv_path, _ = packages.run_all(cfg, tmp_path / "out", parse=False)
+    text = csv_path.read_text(encoding="utf-8-sig").splitlines()
+    assert text[1].startswith("1,A,ok,2,2") and text[2].startswith("8,B,ok,1,1")

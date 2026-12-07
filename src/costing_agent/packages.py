@@ -106,8 +106,11 @@ def run_all(config: Path, out: Path, only: set[str] | None = None, parse: bool =
     if only:
         pkgs = [p for p in pkgs if p.number in only]
     inventory_all = read_inventory(inv_path) if inv_path else {}
-    sizes = {p.number: (sum(len(find_inquiry_folders(r, p.max_depth)) for r in p.roots) if p.synced() else -1)
-             for p in pkgs}
+    pkg_inv = {p.number: {k: v for k, v in inventory_all.items() if (v.package or "").startswith(f"{p.number} ")}
+               for p in pkgs}
+    # largest first: by inventory size (roots may be shared by all packages, as on SharePoint)
+    sizes = {p.number: (len(pkg_inv[p.number]) or sum(len(find_inquiry_folders(r, p.max_depth)) for r in p.roots))
+             if p.synced() else -1 for p in pkgs}
     rows = []
     for p in sorted(pkgs, key=lambda p: -sizes[p.number]):
         base = {"package": p.number, "name": p.name}
@@ -116,8 +119,11 @@ def run_all(config: Path, out: Path, only: set[str] | None = None, parse: bool =
             rows.append({**base, "status": "not synced: " + "; ".join(missing)})
             print(f"P{p.number}: not synced")
             continue
-        inv = {k: v for k, v in inventory_all.items() if (v.package or "").startswith(f"{p.number} ")}
+        inv = pkg_inv[p.number]
         mrows, files = build_manifest(inv, p.roots, p.max_depth)
+        if inv:   # shared root: folders of other packages are not this package's business
+            mrows = [r for r in mrows if r.inquiry_id in inv]
+            files = [f for f in files if f.inquiry_id in inv]
         mdir = out / p.slug / "manifest"
         pi, _ = write_manifest(mrows, files, mdir)
         local = [r for r in mrows if r.source == "local"]
