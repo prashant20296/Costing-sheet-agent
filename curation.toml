@@ -62,3 +62,8 @@ inquiry = "13659"
 action = "note"
 target = "57300015"
 note = "Same part number on a 10 mm and a 24 mm plate: typo in the part number"
+# Part overrides: a value decided by a person, used by the part library and always shown as flagged.
+[[part]]
+part_no = "5690015"
+thick_mm = 6.0
+note = "Jobs disagree (1 mm vs 6 mm across 11731, 12408, 13730); Prashant 7 Dec: use 6 mm for now, re-check with estimator"

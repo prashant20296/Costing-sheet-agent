@@ -21,3 +21,14 @@ def load_curation(path: str | Path = "curation.toml") -> dict[str, list[dict]]:
 
 def excluded(cur: dict[str, list[dict]]) -> set[str]:
     return {i for i, issues in cur.items() if any(x["action"] == "exclude" for x in issues)}
+
+def part_overrides(path: str | Path = "curation.toml") -> dict[str, dict]:
+    """{part_no: {thick_mm: ..., note: ...}} from [[part]] entries: a person's decision, kept flagged."""
+    with open(path, "rb") as fh:
+        data = tomllib.load(fh)
+    out = {}
+    for p in data.get("part", []):
+        if "part_no" not in p or not p.get("note"):
+            raise ValueError(f"part override needs part_no and a note: {p}")
+        out[str(p["part_no"])] = p
+    return out

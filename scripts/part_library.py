@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from costing_agent.curation import excluded, load_curation
+from costing_agent.curation import excluded, load_curation, part_overrides
 
 BATCH = Path(sys.argv[1] if len(sys.argv) > 1 else "data/interim/batch_pkg8")
 OUT = Path(sys.argv[2] if len(sys.argv) > 2 else "data/interim/part_library_pkg8.csv")
@@ -54,6 +54,15 @@ lib = lib.merge(best, on="part_no", how="left")
 # 4. flags: a part seen more than once must agree with itself
 lib["thick_ok"] = ~lib["thick_mm"].str.contains("|", regex=False)
 lib["size_ok"] = ~lib["size_lxw"].str.contains("|", regex=False)
+
+# 5. a person's decision overrides the data, but stays flagged so nobody mistakes it for a clean value
+lib["best_thick_mm"] = lib["thick_mm"].where(lib["thick_ok"])
+lib["flag"] = ""
+for part, o in part_overrides().items():
+    m = lib["part_no"] == part
+    if "thick_mm" in o:
+        lib.loc[m, "best_thick_mm"] = str(o["thick_mm"])
+    lib.loc[m, "flag"] = "manual: " + o["note"]
 lib.to_csv(OUT, index=False)
 
 seen_twice = lib[lib["lines"] > 1]
