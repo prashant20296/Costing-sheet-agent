@@ -178,7 +178,11 @@ def find_header(rows: list[tuple], max_scan: int = 40) -> tuple[int, int, dict[i
 
 
 def read_sheet(ws, file_label: str) -> list[NeedLine]:
-    rows = [tuple(r) for r in ws.iter_rows(values_only=True)]
+    return read_rows([tuple(r) for r in ws.iter_rows(values_only=True)], file_label, ws.title)
+
+
+def read_rows(rows: list[tuple], file_label: str, sheet: str) -> list[NeedLine]:
+    """Any table as rows of cells (Excel sheet, PDF table ...) -> need lines."""
     h = find_header(rows)
     if not h:
         return []
@@ -203,7 +207,7 @@ def read_sheet(ws, file_label: str) -> list[NeedLine]:
         if all(_num(get(f)) is None for f in ("qty", "qty_total", "length", "thickness", "unit_weight")) \
                 and not (prof and parse_profile(prof)["size"]) and not part:
             continue                                   # a section title or note, not a line
-        ln = NeedLine(file=file_label, sheet=ws.title, row=r_i + 1, item=_txt(get("item")), part_no=part,
+        ln = NeedLine(file=file_label, sheet=sheet, row=r_i + 1, item=_txt(get("item")), part_no=part,
                       description=desc, profile=prof, material=_txt(get("material")), unit=_txt(get("unit")))
         src = []
         if "qty_total" in by_field and _num(get("qty_total")) is not None:

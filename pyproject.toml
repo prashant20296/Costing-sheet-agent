@@ -3,7 +3,7 @@ name = "costing-agent"
 version = "0.1.0"
 description = "Learn costing structure from past sheets; generate new costing sheets and offers"
 requires-python = ">=3.10"
-dependencies = ["openpyxl", "python-docx", "pdfplumber"]
+dependencies = ["openpyxl", "python-docx", "pdfplumber", "pymupdf"]
 
 [project.optional-dependencies]
 sharepoint = ["msal", "requests"]
