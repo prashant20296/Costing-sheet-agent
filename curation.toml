@@ -50,3 +50,15 @@ note = "Costing equals 12960 'With materials' (311,552.88)"
 inquiry = "12755"
 action = "manual"
 note = "Costing is STR_TQ-01_Supply+Fabrication.xlsx; not picked as costing sheet"
+
+[[issue]]
+inquiry = "12408"
+action = "note"
+target = "57000001"
+note = "Part is 16 mm, but the weight used is 94.2 kg/m2 (12 mm). Use 125.6 kg/m2"
+
+[[issue]]
+inquiry = "13659"
+action = "note"
+target = "57300015"
+note = "Same part number on a 10 mm and a 24 mm plate: typo in the part number"
