@@ -17,6 +17,15 @@ def _real(p: Path) -> bool:
     return p.is_file() and not p.name.startswith(("~$", "."))
 
 
+def _is_old_xls(path: Path) -> bool:
+    """Excel 97-2003 files start with the OLE2 signature, whatever their extension says."""
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(8) == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+    except OSError:
+        return False
+
+
 def find_files(folder: Path) -> tuple[list[Path], list[Path]]:
     costing = sorted(p for p in folder.rglob("*") if _real(p) and p.suffix.lower() in (".xlsx", ".xlsm")
                      and "costing" in p.name.lower())
@@ -84,8 +93,11 @@ def parse_manifest(manifest_csv: Path, out: Path, only: set[str] | None = None) 
             if offer_err:
                 row["status"], row["error"] = "offer_error", offer_err[:300]
         except Exception as e:
+            msg = f"{type(e).__name__}: {e}"
+            if type(e).__name__ == "BadZipFile" and _is_old_xls(costing):
+                msg = "old Excel 97 .xls saved with an .xlsx name: open in Excel and save as .xlsx"
             row = {"inquiry_id": r["inquiry_id"], "customer": r.get("customer"), "status": "error",
-                   "error": f"{type(e).__name__}: {e}"[:300], "costing": r["primary_costing"], "offer": r["primary_offer"]}
+                   "error": msg[:300], "costing": r["primary_costing"], "offer": r["primary_offer"]}
             (out / r["inquiry_id"]).mkdir(parents=True, exist_ok=True)
             (out / r["inquiry_id"] / "error.txt").write_text(traceback.format_exc(), encoding="utf-8")
         summary.append(row)

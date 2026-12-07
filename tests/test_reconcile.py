@@ -28,3 +28,8 @@ def test_item_level_match_still_works():
 
     assert rec.matches[0].best_source == "Sheet1 / final total".replace("Sheet1", "6 Module")
     assert rec.total_match is None          # 49,793 is far from the 93,080 offer sum
+
+def test_csv_writer_takes_columns_from_all_rows(tmp_path):
+    from costing_agent.report import _csv
+    _csv(tmp_path / "x.csv", [{"a": 1}, {"a": 2, "kg_MOC": 3}])
+    assert (tmp_path / "x.csv").read_text(encoding="utf-8").splitlines() == ["a,kg_MOC", "1,", "2,3"]

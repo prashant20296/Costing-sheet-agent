@@ -27,7 +27,7 @@ def check_boq(sc: Scenario) -> list[str]:
                            f"({(b.unit_weight / expected - 1) * 100:+.0f}%) - check section size or weight")
             continue
         m = re.search(r"plate.*?(\d+(?:\.\d+)?)\s*mm\s*thick", d, re.I)
-        if m and b.unit_weight:
+        if m and b.unit_weight and float(m[1]) > 0:          # "0 mm thick" is a typo, not a check
             t_label = float(m[1])
             t_implied = b.unit_weight / STEEL_KG_PER_M2_PER_MM
             if abs(t_implied - t_label) / t_label > 0.03:
