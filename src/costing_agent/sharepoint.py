@@ -94,9 +94,32 @@ class Graph:
     def _headers(self) -> dict:
         return {"Authorization": f"Bearer {self._token_fn()}"}
 
+    RETRY_STATUS = {429, 500, 502, 503, 504}
+    NETWORK_ERRORS = {"ConnectionError", "Timeout", "ReadTimeout", "ConnectTimeout", "ChunkedEncodingError",
+                      "RemoteDisconnected", "ConnectionResetError"}
+
+    def _send(self, url: str, params=None, timeout: int = 60, tries: int = 6, sleep=None):
+        """GET with retries: dropped connections and throttling (429/503, honours Retry-After)."""
+        import time
+        sleep = sleep or time.sleep
+        for attempt in range(tries):
+            try:
+                r = self._s.get(url, headers=self._headers(), params=params or None, timeout=timeout)
+            except Exception as e:                  # network trouble only; anything else is a real error
+                if type(e).__name__ not in self.NETWORK_ERRORS or attempt == tries - 1:
+                    raise
+                sleep(min(2 ** attempt * 2, 60))
+                continue
+            if r.status_code in self.RETRY_STATUS and attempt < tries - 1:
+                wait = r.headers.get("Retry-After") if hasattr(r, "headers") else None
+                sleep(float(wait) if wait and str(wait).isdigit() else min(2 ** attempt * 2, 60))
+                continue
+            return r
+        return r
+
     def get(self, path: str, **params) -> dict:
         url = path if path.startswith("http") else GRAPH + path
-        r = self._s.get(url, headers=self._headers(), params=params or None, timeout=60)
+        r = self._send(url, params)
         if r.status_code >= 400:
             raise RuntimeError(f"GET {url} -> {r.status_code}: {r.text[:300]}")
         return r.json()
@@ -149,8 +172,7 @@ class Graph:
         if dest.is_file() and dest.stat().st_size == item.get("size") and \
                 dest.stat().st_mtime >= _ts(item.get("lastModifiedDateTime")):
             return False
-        r = self._s.get(f"{GRAPH}/drives/{drive_id}/items/{item['id']}/content",
-                        headers=self._headers(), timeout=300)
+        r = self._send(f"{GRAPH}/drives/{drive_id}/items/{item['id']}/content", timeout=300)
         if r.status_code >= 400:
             raise RuntimeError(f"download {item.get('name')} -> {r.status_code}")
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -213,8 +235,14 @@ def pull(g: Graph, drive_id: str, folder: str, dest: Path, dry_run: bool = False
     plan_csv: also write the list of files (path, size, modified) - useful after a dry run.
     """
     import csv
+    import sys
     jobs: list[str] = []
-    todo = plan_pull(g, drive_id, folder, progress=jobs.append, **kw)
+
+    def seen(job: str) -> None:
+        jobs.append(job)
+        if len(jobs) % 50 == 0:
+            print(f"  ... {len(jobs)} job folders listed", file=sys.stderr, flush=True)
+    todo = plan_pull(g, drive_id, folder, progress=seen, **kw)
     n = {"job_folders": len(jobs), "files": len(todo),
          "mb": round(sum(it.get("size", 0) for _, it in todo) / 2**20, 1), "downloaded": 0, "unchanged": 0}
     if plan_csv:

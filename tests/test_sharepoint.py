@@ -115,6 +115,30 @@ def test_plan_pull_order_folders_and_only_filter():
     assert not any("1708" in c[0] or "12686" in c[0] for c in s.calls)      # skipped folders never opened
 
 
+def test_retries_on_drop_and_throttle():
+    class ConnectionError(Exception):          # same name as requests' error
+        pass
+
+    class Flaky:
+        def __init__(self):
+            self.n = 0
+
+        def get(self, url, headers=None, params=None, timeout=None):
+            self.n += 1
+            if self.n == 1:
+                raise ConnectionError("Remote end closed connection")
+            if self.n == 2:
+                r = FakeResp({}, status=429)
+                r.headers = {"Retry-After": "3"}
+                return r
+            return FakeResp({"ok": 1})
+
+    waits = []
+    g = Graph(lambda: "t", Flaky())
+    r = g._send(GRAPH + "/me", sleep=waits.append)
+    assert r.json() == {"ok": 1} and waits == [2, 3.0]
+
+
 def test_module_never_writes_to_graph():
     import inspect
     src = inspect.getsource(sharepoint)
