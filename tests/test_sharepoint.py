@@ -77,6 +77,30 @@ def test_load_env(tmp_path, monkeypatch):
         load_env(tmp_path / "missing.env")
 
 
+def test_pull_only_inquiry_folders_and_useful_files(tmp_path):
+    from costing_agent.sharepoint import pull
+    ch = lambda p: GRAPH + f"/drives/D/root:/{p}:/children"
+    s = FakeSession({
+        ch("Lib"): FakeResp({"value": [{"name": "2024", "folder": {}}, {"name": "readme.pdf", "size": 1}]}),
+        ch("Lib/2024"): FakeResp({"value": [{"name": "12686 Client", "folder": {}}]}),
+        ch("Lib/2024/12686%20Client"): FakeResp({"value": [
+            {"id": "a", "name": "UEM_12686_R0 - Costing Sheet.xlsx", "size": 3, "lastModifiedDateTime": "2020-01-01T00:00:00Z"},
+            {"id": "b", "name": "frame.dwg", "size": 3},
+            {"id": "c", "name": "huge.pdf", "size": 900 * 2**20},
+            {"name": "RFQ", "folder": {}}]}),
+        ch("Lib/2024/12686%20Client/RFQ"): FakeResp({"value": [
+            {"id": "d", "name": "spec.pdf", "size": 3, "lastModifiedDateTime": "2020-01-01T00:00:00Z"}]}),
+        GRAPH + "/drives/D/items/a/content": FakeResp(None, content=b"abc"),
+        GRAPH + "/drives/D/items/d/content": FakeResp(None, content=b"xyz"),
+    })
+    g = Graph(lambda: "t", s)
+    assert pull(g, "D", "Lib", tmp_path, dry_run=True)["files"] == 2
+    n = pull(g, "D", "Lib", tmp_path)
+    assert n["downloaded"] == 2
+    assert (tmp_path / "2024" / "12686 Client" / "RFQ" / "spec.pdf").read_bytes() == b"xyz"
+    assert pull(g, "D", "Lib", tmp_path)["unchanged"] == 2
+
+
 def test_module_never_writes_to_graph():
     import inspect
     src = inspect.getsource(sharepoint)

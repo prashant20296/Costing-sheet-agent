@@ -1,65 +1,58 @@
-"""Compare what won orders' BOMs say about a part with what the estimate-based part library says.
+"""What won orders' BOMs say about each part (net size, thickness), and how the old estimates differ.
 
-Two shapes of order row are read (from order_part_hits.csv):
-  * description with thickness:  'Vertical stand low (6 mm) | 58000002 | 24 ...'   -> thickness only
-  * UEM area/weight sheet:       '1 | 58000001 | 58000001 | Anchor plate | 0.3 | 0.45 | 20 | ...'
-                                  -> length m, width m, thickness mm (the first 3 numbers after the name)
-writes data/interim/orders/order_vs_library.csv (git-ignored)
+reads  data/interim/orders/order_part_hits.csv   (scripts/order_parts.py)
+writes data/interim/orders/order_bom_parts.csv   one row per part: BOM thickness / net size  -> used by part_library.py
+       data/interim/orders/order_vs_library.csv  comparison with the estimate-based library
+Pipeline: part_library.py -> order_parts.py -> order_vs_library.py -> part_library.py (now BOM first)
 """
-import re
+from collections import Counter
 
 import pandas as pd
 
+from costing_agent.orders import bom_values
+from costing_agent.rules import fmt_size, parse_size
+
 hits = pd.read_csv("data/interim/orders/order_part_hits.csv", dtype=str)
-hits = hits[hits["role"] != "uem_costing"]                      # estimates are already in the library
-lib = pd.read_csv("data/interim/part_library_pkg8.csv", dtype={"part_no": str, "best_thick_mm": str})
+hits = hits[hits["role"] != "uem_costing"]                      # estimates are not BOM data
 
-MM = re.compile(r"\((\d+(?:\.\d+)?)\s*mm\)", re.I)
-
-
-def num(s):
-    try:
-        return float(s)
-    except ValueError:
-        return None
+recs = []
+for _, r in hits.iterrows():
+    t, size = bom_values(r["row_values"], r["part_no"])
+    if t is not None:
+        recs.append({"part_no": r["part_no"], "order": r["order"], "t": t, "size": fmt_size(size) if size else None})
+got = pd.DataFrame(recs)
 
 
-def read_row(r):
-    cells = [c.strip() for c in r["row_values"].split(" | ")]
-    t = MM.search(r["row_values"])
-    if t:
-        return pd.Series({"o_thick": float(t.group(1)), "o_size": None, "shape": "desc_mm"})
-    # area/weight sheet: after the last text cell that is not the part number, take 3 numbers
-    idx = [i for i, c in enumerate(cells) if num(c) is None and r["part_no"] not in c]
-    if idx:
-        nums = [num(c) for c in cells[idx[-1] + 1: idx[-1] + 4]]
-        if len(nums) == 3 and None not in nums and nums[0] < 15 and nums[1] < 15 and 0 < nums[2] <= 50:
-            L, W = max(nums[:2]), min(nums[:2])
-            return pd.Series({"o_thick": nums[2], "o_size": f"{round(L, 3)} x {round(W, 3)}", "shape": "lwt"})
-    return pd.Series({"o_thick": None, "o_size": None, "shape": ""})
+def most_common(s):
+    c = Counter(v for v in s.dropna())
+    return c.most_common(1)[0][0] if c else None
 
 
-hits[["o_thick", "o_size", "shape"]] = hits.apply(read_row, axis=1)
-got = hits[hits["shape"] != ""]
-per_part = got.groupby("part_no").agg(
-    orders=("order", lambda s: " ".join(sorted(set(s)))),
-    order_thick=("o_thick", lambda s: " | ".join(sorted({f"{v:g}" for v in s.dropna()}))),
-    order_size=("o_size", lambda s: " | ".join(sorted({v for v in s.dropna()}))),
+bom = got.groupby("part_no").agg(
+    bom_thick_mm=("t", most_common),
+    bom_thick_all=("t", lambda s: " | ".join(sorted({f"{v:g}" for v in s}))),
+    bom_net_size=("size", most_common),
+    bom_size_all=("size", lambda s: " | ".join(sorted({v for v in s.dropna()}))),
+    bom_orders=("order", lambda s: " ".join(sorted(set(s)))),
 ).reset_index()
-cmp_ = lib.merge(per_part, on="part_no", how="inner")
-lib_t = cmp_["best_thick_mm"].fillna(cmp_["thick_mm"]).astype(str)
-cmp_["thick_match"] = [ (str(t) in {f"{float(x):g}" for x in l.split(" | ") if num(x) is not None}) if t else None
-                        for t, l in zip(cmp_["order_thick"], lib_t)]
-cmp_["size_match"] = [(b in o.split(" | ")) if o else None for b, o in zip(cmp_["best_size"].astype(str), cmp_["order_size"])]
-cols = ["part_no", "description", "thick_mm", "best_thick_mm", "order_thick", "thick_match",
-        "best_size", "size_from", "size_from_won", "order_size", "size_match", "orders", "flag"]
-cmp_[cols].to_csv("data/interim/orders/order_vs_library.csv", index=False)
+bom.to_csv("data/interim/orders/order_bom_parts.csv", index=False)
+print(len(bom), "parts with BOM data;", bom["bom_net_size"].notna().sum(), "with a net size;",
+      (bom["bom_thick_all"].str.contains("|", regex=False)).sum(), "with more than one BOM thickness")
 
-print(len(cmp_), "library parts with a readable order row")
-print("thickness: order agrees", (cmp_["thick_match"] == True).sum(), "| differs", (cmp_["thick_match"] == False).sum())
-s = cmp_[cmp_["order_size"] != ""]
-print("size (from area/weight sheets):", len(s), "parts; agrees", (s["size_match"] == True).sum(),
-      "| differs", (s["size_match"] == False).sum())
-pd.set_option("display.width", 250)
-print(cmp_[(cmp_["thick_match"] == False) | (cmp_["size_match"] == False)]
-      [["part_no", "thick_mm", "order_thick", "best_size", "size_from_won", "order_size", "orders"]].to_string(index=False))
+# comparison with what the old estimates said (estimate columns of the library)
+lib = pd.read_csv("data/interim/part_library_pkg8.csv", dtype=str)
+c = lib[["part_no", "description", "thick_mm", "best_size"]].merge(bom, on="part_no")
+c["thick_differs"] = [f"{float(b):g}" not in {f"{float(x):g}" for x in str(e).split(" | ") if x not in ("", "nan")}
+                      for b, e in zip(c["bom_thick_mm"], c["thick_mm"])]
+dl, dw = [], []
+for e, b in zip(c["best_size"], c["bom_net_size"]):
+    e, b = parse_size(e), parse_size(b)
+    dl.append(round((e[0] - b[0]) * 1000) if e and b else None)
+    dw.append(round((e[1] - b[1]) * 1000) if e and b else None)
+c["est_minus_bom_L_mm"], c["est_minus_bom_W_mm"] = dl, dw
+c.to_csv("data/interim/orders/order_vs_library.csv", index=False)
+print("thickness differs from estimate:", c["thick_differs"].sum(), "parts:",
+      " ".join(c.loc[c["thick_differs"], "part_no"]))
+s = c.dropna(subset=["est_minus_bom_L_mm"])
+print(f"size: {len(s)} parts; estimate minus BOM, median L +{s['est_minus_bom_L_mm'].median():g} mm, "
+      f"W +{s['est_minus_bom_W_mm'].median():g} mm")

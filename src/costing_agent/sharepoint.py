@@ -166,6 +166,53 @@ class Graph:
                     self.get_all(f"/sites/{site_id}/lists/{list_id}/items", expand="fields", **{"$top": "500"}))
 
 
+SKIP_EXT = {".dwg", ".dxf", ".dgn", ".stp", ".step", ".igs", ".bak", ".sldprt", ".sldasm", ".jpg", ".jpeg",
+            ".png", ".heic", ".mp4", ".mov", ".log"}
+
+
+def plan_pull(g: Graph, drive_id: str, folder: str = "", max_depth: int = 3,
+              max_mb: float = 50) -> list[tuple[str, dict]]:
+    """Files worth downloading for costing: inside inquiry folders (5-digit name) of one library folder.
+
+    CAD, photos and files above max_mb are left out (RFQ and costing are PDF / Excel / Word / zip).
+    Returns (relative path, item) pairs; nothing is downloaded here.
+    """
+    import re
+    todo = []
+
+    def rec(path: str, depth: int, inside: bool):
+        for it in g.children(drive_id, path):
+            rel = f"{path}/{it['name']}" if path else it["name"]
+            if "folder" in it:
+                is_inq = bool(re.match(r"(?:UEM[_\- ]?)?\d{5}(?!\d)", it["name"], re.I))
+                if inside or is_inq:
+                    rec(rel, depth + 1, True)
+                elif depth < max_depth:
+                    rec(rel, depth + 1, False)
+            elif inside and Path(it["name"]).suffix.lower() not in SKIP_EXT \
+                    and it.get("size", 0) <= max_mb * 1024 * 1024 and not it["name"].startswith("~$"):
+                todo.append((rel, it))
+    rec(folder.strip("/"), 1, False)
+    return todo
+
+
+def pull(g: Graph, drive_id: str, folder: str, dest: Path, dry_run: bool = False, **kw) -> dict:
+    """Mirror the costing-relevant files of a library folder into dest (unchanged files are skipped)."""
+    todo = plan_pull(g, drive_id, folder, **kw)
+    n = {"files": len(todo), "mb": round(sum(it.get("size", 0) for _, it in todo) / 2**20, 1),
+         "downloaded": 0, "unchanged": 0}
+    if dry_run:
+        return n
+    base = folder.strip("/")
+    for rel, it in todo:
+        local = Path(dest) / (rel[len(base):].lstrip("/") if base and rel.startswith(base) else rel)
+        if g.download(drive_id, it, local):
+            n["downloaded"] += 1
+        else:
+            n["unchanged"] += 1
+    return n
+
+
 def _ts(iso: str | None) -> float:
     from datetime import datetime
     if not iso:
@@ -185,8 +232,14 @@ def connect(env_file: Path | None = None) -> Graph:
     return Graph(token)
 
 
-def cli_main(action: str, target: str | None, path: str = "") -> None:
+def cli_main(action: str, target: str | None, path: str = "", dest: Path | None = None,
+             dry_run: bool = False) -> None:
     g = connect()
+    if action == "pull":
+        if not (target and dest):
+            raise SystemExit("usage: costing-agent sp pull <drive id> <folder> --dest <local folder> [--dry-run]")
+        print(pull(g, target, path, dest, dry_run))
+        return
     if action == "whoami":
         me = g.me()
         print(me.get("displayName"), me.get("userPrincipalName"))

@@ -1,0 +1,12 @@
+# Estimating rules (no customer data). Decided with Prashant, 7 Dec 2026.
+#
+# Source priority for a part in the part library:
+#   thickness: order BOM  >  manual override (curation.toml [[part]])  >  past estimates (if they agree)
+#   size:      order BOM net size  >  past estimate size (already a blank, allowance included)
+# For a NEW inquiry the customer's RFQ / drawing / BOM beats the library (generator, later).
+
+[plate]
+# blank to buy and cut = net size from BOM + allowance (mm). Measured on P8 solar plates:
+# median +5 mm length, +29 mm width; rounded to 10 / 30. Re-measure when more orders are linked.
+allow_length_mm = 10
+allow_width_mm = 30

@@ -81,6 +81,36 @@ def scan_order(order: str, folder: Path) -> tuple[list[OrderFile], int]:
     return files, empty
 
 
+_MM = re.compile(r"\((\d+(?:\.\d+)?)\s*mm\)", re.I)
+
+
+def _num(s):
+    try:
+        return float(s)
+    except (TypeError, ValueError):
+        return None
+
+
+def bom_values(row_values: str, part_no: str) -> tuple[float | None, tuple[float, float] | None]:
+    """Thickness (mm) and net size (m, long side first) from one order-BOM row joined with ' | '.
+
+    Two row shapes are known:
+      'Vertical stand low (6 mm) | 58000002 | 24 ...'                    -> thickness only
+      '1 | 58000001 | 58000001 | Anchor plate | 0.3 | 0.45 | 20 | ...'  -> L, W (m), thickness (mm):
+                                                                            the 3 numbers after the name
+    """
+    t = _MM.search(row_values)
+    if t:
+        return float(t.group(1)), None
+    cells = [c.strip() for c in row_values.split(" | ")]
+    idx = [i for i, c in enumerate(cells) if _num(c) is None and part_no not in c]
+    if idx:
+        nums = [_num(c) for c in cells[idx[-1] + 1: idx[-1] + 4]]
+        if len(nums) == 3 and None not in nums and nums[0] < 15 and nums[1] < 15 and 0 < nums[2] <= 50:
+            return nums[2], (max(nums[:2]), min(nums[:2]))
+    return None, None
+
+
 def inquiry_ids(text) -> list[str]:
     """5-digit inquiry numbers (10000-14999) in an 'Inquiry Ref.' cell; it may hold several."""
     return re.findall(r"(?<!\d)(1[0-4]\d{3})(?!\d)", str(text or ""))

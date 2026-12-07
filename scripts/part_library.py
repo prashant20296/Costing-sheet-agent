@@ -5,6 +5,7 @@ from pathlib import Path
 import pandas as pd
 
 from costing_agent.curation import excluded, load_curation, part_overrides
+from costing_agent.rules import blank_from_net, fmt_size, load_rules, net_from_blank, parse_size
 
 BATCH = Path(sys.argv[1] if len(sys.argv) > 1 else "data/interim/batch_pkg8")
 OUT = Path(sys.argv[2] if len(sys.argv) > 2 else "data/interim/part_library_pkg8.csv")
@@ -55,14 +56,46 @@ lib = lib.merge(best, on="part_no", how="left")
 lib["thick_ok"] = ~lib["thick_mm"].str.contains("|", regex=False)
 lib["size_ok"] = ~lib["size_lxw"].str.contains("|", regex=False)
 
-# 5. a person's decision overrides the data, but stays flagged so nobody mistakes it for a clean value
-lib["best_thick_mm"] = lib["thick_mm"].where(lib["thick_ok"])
+# 5. final values, by source priority (estimating_rules.toml):
+#    thickness: order BOM > manual override > estimates (only if they agree)
+#    size:      order BOM net size (+ allowance = blank) > estimate size (already a blank; net = minus allowance)
+rules = load_rules()
+lib["best_thick_mm"], lib["thick_source"] = lib["thick_mm"].where(lib["thick_ok"]), "estimate"
+lib.loc[~lib["thick_ok"], "thick_source"] = "estimates disagree"
 lib["flag"] = ""
 for part, o in part_overrides().items():
     m = lib["part_no"] == part
     if "thick_mm" in o:
-        lib.loc[m, "best_thick_mm"] = str(o["thick_mm"])
+        lib.loc[m, ["best_thick_mm", "thick_source"]] = [str(o["thick_mm"]), "manual"]
     lib.loc[m, "flag"] = "manual: " + o["note"]
+
+BOM = Path("data/interim/orders/order_bom_parts.csv")
+bom = pd.read_csv(BOM, dtype=str) if BOM.is_file() else pd.DataFrame(columns=["part_no"])
+lib = lib.merge(bom, on="part_no", how="left")
+has_t = lib["bom_thick_mm"].notna() if "bom_thick_mm" in lib else pd.Series(False, index=lib.index)
+if has_t.any():
+    differs = has_t & (lib["best_thick_mm"].astype(str) != lib["bom_thick_mm"].astype(str))
+    lib.loc[differs, "flag"] = (lib.loc[differs, "flag"] + "; estimate said "
+                                + lib.loc[differs, "thick_mm"].astype(str) + " mm").str.lstrip("; ")
+    lib.loc[has_t, ["best_thick_mm", "thick_source"]] = list(zip(lib.loc[has_t, "bom_thick_mm"],
+                                                                ["order BOM"] * has_t.sum()))
+
+net, blank, src = [], [], []
+for b, e in zip(lib.get("bom_net_size", pd.Series(index=lib.index)), lib["best_size"]):
+    b, e = parse_size(b), parse_size(e)
+    if b:
+        net.append(b); blank.append(blank_from_net(b, rules)); src.append("order BOM + allowance")
+    elif e:
+        net.append(net_from_blank(e, rules)); blank.append(e); src.append("estimate")
+    else:
+        net.append(None); blank.append(None); src.append("")
+lib["net_size"], lib["blank_size"], lib["size_source"] = [fmt_size(x) for x in net], [fmt_size(x) for x in blank], src
+
+# blank weight per piece: L x W (m) x t (mm) x density (kg/m2 per mm) -> kg
+dens = boq.groupby("part_no")["metal"].agg(lambda s: s.mode().iat[0]).map(DENSITY)
+t = pd.to_numeric(lib["best_thick_mm"], errors="coerce")
+area = pd.Series([x[0] * x[1] if x else None for x in blank], index=lib.index, dtype=float)
+lib["blank_kg"] = (area * t * lib["part_no"].map(dens)).round(2)
 lib.to_csv(OUT, index=False)
 
 seen_twice = lib[lib["lines"] > 1]

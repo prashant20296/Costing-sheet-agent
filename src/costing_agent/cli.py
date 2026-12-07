@@ -130,10 +130,12 @@ def main(argv: list[str] | None = None) -> None:
     p5.add_argument("--out", type=Path, default=Path("data/interim/packages"))
     p5.add_argument("--only", nargs="*", help="package numbers, e.g. 1 8")
     p5.add_argument("--no-parse", action="store_true", help="manifests only")
-    p6 = sub.add_parser("sp", help="SharePoint (read-only, signs in as you): whoami | sites | drives | ls")
-    p6.add_argument("action", choices=["whoami", "sites", "drives", "ls"])
-    p6.add_argument("target", nargs="?", help="sites: search text; drives: site URL; ls: drive id")
-    p6.add_argument("path", nargs="?", default="", help="ls: folder path inside the drive")
+    p6 = sub.add_parser("sp", help="SharePoint (read-only, signs in as you): whoami | sites | drives | ls | pull")
+    p6.add_argument("action", choices=["whoami", "sites", "drives", "ls", "pull"])
+    p6.add_argument("target", nargs="?", help="sites: search text; drives: site URL; ls/pull: drive id")
+    p6.add_argument("path", nargs="?", default="", help="ls/pull: folder path inside the drive")
+    p6.add_argument("--dest", type=Path, help="pull: local folder to mirror into")
+    p6.add_argument("--dry-run", action="store_true", help="pull: only count files and MB")
     a = ap.parse_args(argv)
     if a.cmd == "batch":
         from .packages import run_all
@@ -141,7 +143,7 @@ def main(argv: list[str] | None = None) -> None:
         return
     if a.cmd == "sp":
         from .sharepoint import cli_main
-        cli_main(a.action, a.target, a.path)
+        cli_main(a.action, a.target, a.path, a.dest, a.dry_run)
         return
     if a.cmd == "manifest":
         from .manifest import build_manifest, read_inventory, write_manifest
