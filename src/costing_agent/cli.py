@@ -120,15 +120,33 @@ def main(argv: list[str] | None = None) -> None:
     p3.add_argument("--roots", required=True, type=Path, nargs="+", help="folders holding one sub-folder per inquiry")
     p3.add_argument("--package", help="package number prefix of the inventory tab, e.g. 8")
     p3.add_argument("--out", type=Path, default=Path("data/interim/manifest"))
+    p3.add_argument("--max-depth", type=int, default=3, help="how deep to look for inquiry folders under a root")
     p4 = sub.add_parser("parse-manifest", help="parse every parse-ready inquiry in a manifest")
     p4.add_argument("manifest", type=Path)
     p4.add_argument("--out", type=Path, default=Path("data/interim/batch"))
     p4.add_argument("--only", nargs="*", help="inquiry ids to parse")
+    p5 = sub.add_parser("batch", help="manifest + parse for every package in packages.toml; layout report")
+    p5.add_argument("--config", type=Path, default=Path("packages.toml"))
+    p5.add_argument("--out", type=Path, default=Path("data/interim/packages"))
+    p5.add_argument("--only", nargs="*", help="package numbers, e.g. 1 8")
+    p5.add_argument("--no-parse", action="store_true", help="manifests only")
+    p6 = sub.add_parser("sp", help="SharePoint (read-only, signs in as you): whoami | sites | drives | ls")
+    p6.add_argument("action", choices=["whoami", "sites", "drives", "ls"])
+    p6.add_argument("target", nargs="?", help="sites: search text; drives: site URL; ls: drive id")
+    p6.add_argument("path", nargs="?", default="", help="ls: folder path inside the drive")
     a = ap.parse_args(argv)
+    if a.cmd == "batch":
+        from .packages import run_all
+        print(*run_all(a.config, a.out, set(a.only) if a.only else None, not a.no_parse), sep=chr(10))
+        return
+    if a.cmd == "sp":
+        from .sharepoint import cli_main
+        cli_main(a.action, a.target, a.path)
+        return
     if a.cmd == "manifest":
         from .manifest import build_manifest, read_inventory, write_manifest
         inv = read_inventory(a.inventory, a.package)
-        rows, files = build_manifest(inv, a.roots)
+        rows, files = build_manifest(inv, a.roots, a.max_depth)
         if a.package:   # local folders of other packages are not this package's business
             rows = [r for r in rows if r.package or r.source == "local"]
         pi, pf = write_manifest(rows, files, a.out)

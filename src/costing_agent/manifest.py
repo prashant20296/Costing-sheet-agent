@@ -198,17 +198,51 @@ def _pick(files: list[FileRow], label: str, inquiry_id: str, ext_pref: dict | No
     ))[0]
 
 
-def build_manifest(inventory: dict[str, InquiryRow], roots: list[Path]) -> tuple[list[InquiryRow], list[FileRow]]:
-    local: dict[str, Path] = {}
-    for root in roots:
-        for d in sorted(p for p in Path(root).iterdir() if p.is_dir()):
-            m = re.match(r"(\d{5})", d.name)
+INQ_DIR = re.compile(r"(?:UEM[_\- ]?)?(\d{5})(?!\d)", re.I)
+
+
+def find_inquiry_folders(root: Path, max_depth: int = 3) -> dict[str, list[Path]]:
+    """Inquiry folders under a package root, at any depth up to max_depth.
+
+    A folder whose name starts with a 5-digit inquiry number (optionally 'UEM_') is an inquiry folder and
+    is not searched further. Other folders (years, customers, 'Inquiries 2024' ...) are walked through.
+    Synced SharePoint libraries are rarely flat, so the D: layout (flat) is only the simplest case.
+    """
+    found: dict[str, list[Path]] = {}
+
+    def walk(d: Path, depth: int) -> None:
+        try:
+            subs = sorted(p for p in d.iterdir() if p.is_dir() and not p.name.startswith("."))
+        except OSError:
+            return
+        for p in subs:
+            m = INQ_DIR.match(p.name)
             if m:
-                local.setdefault(m.group(1), d)
+                found.setdefault(m.group(1), []).append(p)
+            elif depth < max_depth:
+                walk(p, depth + 1)
+
+    walk(Path(root), 1)
+    return found
+
+
+def build_manifest(inventory: dict[str, InquiryRow], roots: list[Path],
+                   max_depth: int = 3) -> tuple[list[InquiryRow], list[FileRow]]:
+    local: dict[str, Path] = {}
+    dupes: dict[str, list[Path]] = {}
+    for root in roots:
+        for inq_id, paths in find_inquiry_folders(Path(root), max_depth).items():
+            for p in paths:
+                if inq_id in local:
+                    dupes.setdefault(inq_id, []).append(p)
+                else:
+                    local[inq_id] = p
     all_files: list[FileRow] = []
     rows = []
     for inq_id in sorted(set(inventory) | set(local)):
         row = inventory.get(inq_id) or InquiryRow(inquiry_id=inq_id, flags=["folder on disk but not in inventory"])
+        for p in dupes.get(inq_id, []):
+            row.flags.append(f"second folder for this inquiry ignored: {p}")
         folder = local.get(inq_id)
         if folder is None:
             row.source = "sharepoint_only" if row.folder_url else "missing"

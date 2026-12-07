@@ -5,6 +5,9 @@ description = "Learn costing structure from past sheets; generate new costing sh
 requires-python = ">=3.10"
 dependencies = ["openpyxl", "python-docx", "pdfplumber"]
 
+[project.optional-dependencies]
+sharepoint = ["msal", "requests"]
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

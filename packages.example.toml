@@ -1,0 +1,15 @@
+# Copy to packages.toml (git-ignored) and set the local folders of each package library
+# (OneDrive-synced SharePoint libraries or downloaded copies). Relative paths start at this file's folder.
+# A package whose roots do not exist yet is reported as "not synced".
+inventory = "../training_data_inventory_all_years.xlsx"
+
+[[package]]
+number = 8
+name = "Structural, Supports & Solar"
+roots = ["D:/Costing_sheet/docs/Structural"]
+
+[[package]]
+number = 1
+name = "Enclosures & Shelters"
+roots = ["C:/Users/<you>/<Company>/<Library> - 1 Enclosures"]
+# max_depth = 3   # folder levels to search for inquiry folders (year / customer sub-folders)
