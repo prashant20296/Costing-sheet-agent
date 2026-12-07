@@ -170,22 +170,32 @@ SKIP_EXT = {".dwg", ".dxf", ".dgn", ".stp", ".step", ".igs", ".bak", ".sldprt", 
             ".png", ".heic", ".mp4", ".mov", ".log"}
 
 
-def plan_pull(g: Graph, drive_id: str, folder: str = "", max_depth: int = 3,
-              max_mb: float = 50) -> list[tuple[str, dict]]:
-    """Files worth downloading for costing: inside inquiry folders (5-digit name) of one library folder.
+def plan_pull(g: Graph, drive_id: str, folder: str = "", max_depth: int = 3, max_mb: float = 50,
+              digits: int = 5, only: set[str] | None = None, progress=None) -> list[tuple[str, dict]]:
+    """Files worth downloading for costing, inside the job folders of one library folder.
 
+    A job folder is named by a number of `digits` digits: 5 = inquiry ('12686 ...', 'UEM_12686'),
+    4 = sales order ('1706'). With `only`, other job folders are not even opened.
     CAD, photos and files above max_mb are left out (RFQ and costing are PDF / Excel / Word / zip).
     Returns (relative path, item) pairs; nothing is downloaded here.
     """
     import re
+    job = re.compile(r"(?:UEM[_\- ]?)?(\d{%d})(?!\d)" % digits, re.I)
     todo = []
 
     def rec(path: str, depth: int, inside: bool):
         for it in g.children(drive_id, path):
             rel = f"{path}/{it['name']}" if path else it["name"]
             if "folder" in it:
-                is_inq = bool(re.match(r"(?:UEM[_\- ]?)?\d{5}(?!\d)", it["name"], re.I))
-                if inside or is_inq:
+                m = None if inside else job.match(it["name"])
+                if m and only is not None and m.group(1) not in only:
+                    continue
+                if not inside and not m and re.match(r"\d{4,6}(?!\d)", it["name"]) \
+                        and not re.fullmatch(r"(19|20)\d\d", it["name"].strip()):
+                    continue                     # numbered, but another kind of job (e.g. inquiry vs order)
+                if m and progress:
+                    progress(m.group(1))
+                if inside or m:
                     rec(rel, depth + 1, True)
                 elif depth < max_depth:
                     rec(rel, depth + 1, False)
@@ -196,11 +206,24 @@ def plan_pull(g: Graph, drive_id: str, folder: str = "", max_depth: int = 3,
     return todo
 
 
-def pull(g: Graph, drive_id: str, folder: str, dest: Path, dry_run: bool = False, **kw) -> dict:
-    """Mirror the costing-relevant files of a library folder into dest (unchanged files are skipped)."""
-    todo = plan_pull(g, drive_id, folder, **kw)
-    n = {"files": len(todo), "mb": round(sum(it.get("size", 0) for _, it in todo) / 2**20, 1),
-         "downloaded": 0, "unchanged": 0}
+def pull(g: Graph, drive_id: str, folder: str, dest: Path, dry_run: bool = False,
+         plan_csv: Path | None = None, **kw) -> dict:
+    """Mirror the costing-relevant files of a library folder into dest (unchanged files are skipped).
+
+    plan_csv: also write the list of files (path, size, modified) - useful after a dry run.
+    """
+    import csv
+    jobs: list[str] = []
+    todo = plan_pull(g, drive_id, folder, progress=jobs.append, **kw)
+    n = {"job_folders": len(jobs), "files": len(todo),
+         "mb": round(sum(it.get("size", 0) for _, it in todo) / 2**20, 1), "downloaded": 0, "unchanged": 0}
+    if plan_csv:
+        Path(plan_csv).parent.mkdir(parents=True, exist_ok=True)
+        with open(plan_csv, "w", newline="", encoding="utf-8-sig") as fh:
+            w = csv.writer(fh)
+            w.writerow(["path", "size_kb", "modified"])
+            w.writerows((rel, round(it.get("size", 0) / 1024, 1), it.get("lastModifiedDateTime", ""))
+                        for rel, it in todo)
     if dry_run:
         return n
     base = folder.strip("/")
@@ -225,20 +248,26 @@ def connect(env_file: Path | None = None) -> Graph:
     auth = Auth(env["TENANT_ID"], env["CLIENT_ID"], _cache_path())
     tok: dict = {}
 
-    def token():  # one sign-in per run; msal refreshes silently from the cache next time
-        if "t" not in tok:
-            tok["t"] = auth.token()
+    def token():  # tokens last ~1 h: renew silently (from the cache) every 45 min on long downloads
+        import time
+        if "t" not in tok or time.time() - tok["at"] > 45 * 60:
+            tok["t"], tok["at"] = auth.token(), time.time()
         return tok["t"]
     return Graph(token)
 
 
 def cli_main(action: str, target: str | None, path: str = "", dest: Path | None = None,
-             dry_run: bool = False) -> None:
+             dry_run: bool = False, digits: int = 5, ids: Path | None = None, plan_csv: Path | None = None,
+             max_mb: float = 50) -> None:
     g = connect()
     if action == "pull":
         if not (target and dest):
             raise SystemExit("usage: costing-agent sp pull <drive id> <folder> --dest <local folder> [--dry-run]")
-        print(pull(g, target, path, dest, dry_run))
+        only = None
+        if ids:
+            import re
+            only = set(re.findall(r"\d+", Path(ids).read_text(encoding="utf-8")))
+        print(pull(g, target, path, dest, dry_run, plan_csv=plan_csv, digits=digits, only=only, max_mb=max_mb))
         return
     if action == "whoami":
         me = g.me()

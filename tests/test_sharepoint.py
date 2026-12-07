@@ -101,6 +101,20 @@ def test_pull_only_inquiry_folders_and_useful_files(tmp_path):
     assert pull(g, "D", "Lib", tmp_path)["unchanged"] == 2
 
 
+def test_plan_pull_order_folders_and_only_filter():
+    from costing_agent.sharepoint import plan_pull
+    ch = lambda p: GRAPH + f"/drives/D/root:/{p}:/children"
+    s = FakeSession({
+        ch("PM"): FakeResp({"value": [{"name": "1706", "folder": {}}, {"name": "1708", "folder": {}},
+                                      {"name": "12686 inquiry", "folder": {}}]}),
+        ch("PM/1706"): FakeResp({"value": [{"id": "a", "name": "BOM.xlsx", "size": 3}]}),
+    })
+    seen = []
+    todo = plan_pull(Graph(lambda: "t", s), "D", "PM", digits=4, only={"1706"}, progress=seen.append)
+    assert [p for p, _ in todo] == ["PM/1706/BOM.xlsx"] and seen == ["1706"]
+    assert not any("1708" in c[0] or "12686" in c[0] for c in s.calls)      # skipped folders never opened
+
+
 def test_module_never_writes_to_graph():
     import inspect
     src = inspect.getsource(sharepoint)

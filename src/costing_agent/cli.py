@@ -136,6 +136,10 @@ def main(argv: list[str] | None = None) -> None:
     p6.add_argument("path", nargs="?", default="", help="ls/pull: folder path inside the drive")
     p6.add_argument("--dest", type=Path, help="pull: local folder to mirror into")
     p6.add_argument("--dry-run", action="store_true", help="pull: only count files and MB")
+    p6.add_argument("--digits", type=int, default=5, help="pull: job folder number length (5 inquiry, 4 order)")
+    p6.add_argument("--ids", type=Path, help="pull: text file of job numbers to fetch (others skipped)")
+    p6.add_argument("--plan-csv", type=Path, help="pull: write the file list here")
+    p6.add_argument("--max-mb", type=float, default=50, help="pull: skip files larger than this")
     a = ap.parse_args(argv)
     if a.cmd == "batch":
         from .packages import run_all
@@ -143,7 +147,7 @@ def main(argv: list[str] | None = None) -> None:
         return
     if a.cmd == "sp":
         from .sharepoint import cli_main
-        cli_main(a.action, a.target, a.path, a.dest, a.dry_run)
+        cli_main(a.action, a.target, a.path, a.dest, a.dry_run, a.digits, a.ids, a.plan_csv, a.max_mb)
         return
     if a.cmd == "manifest":
         from .manifest import build_manifest, read_inventory, write_manifest
