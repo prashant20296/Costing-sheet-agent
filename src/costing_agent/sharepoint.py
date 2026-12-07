@@ -55,7 +55,8 @@ class Auth:
     client_id: str
     cache_file: Path
 
-    def token(self) -> str:
+    def token(self, force: bool = False) -> str:
+        """force=True: ask for a new access token (the cached one may expire within minutes)."""
         import msal  # imported here so the rest of the package works without msal installed
 
         cache = msal.SerializableTokenCache()
@@ -66,7 +67,7 @@ class Auth:
         result = None
         accounts = app.get_accounts()
         if accounts:
-            result = app.acquire_token_silent(SCOPES, account=accounts[0])
+            result = app.acquire_token_silent(SCOPES, account=accounts[0], force_refresh=force)
         if not result:
             flow = app.initiate_device_flow(scopes=SCOPES)
             if "user_code" not in flow:
@@ -84,11 +85,12 @@ class Auth:
 class Graph:
     """Thin read-only Graph client. `session` is a requests.Session (or a fake in tests)."""
 
-    def __init__(self, token_fn, session=None):
+    def __init__(self, token_fn, session=None, refresh_fn=None):
         if session is None:
             import requests
             session = requests.Session()
         self._token_fn = token_fn
+        self._refresh_fn = refresh_fn      # called once on 401 (expired token), then the request is retried
         self._s = session
 
     def _headers(self) -> dict:
@@ -102,6 +104,7 @@ class Graph:
         """GET with retries: dropped connections and throttling (429/503, honours Retry-After)."""
         import time
         sleep = sleep or time.sleep
+        refreshed = False
         for attempt in range(tries):
             try:
                 r = self._s.get(url, headers=self._headers(), params=params or None, timeout=timeout)
@@ -109,6 +112,10 @@ class Graph:
                 if type(e).__name__ not in self.NETWORK_ERRORS or attempt == tries - 1:
                     raise
                 sleep(min(2 ** attempt * 2, 60))
+                continue
+            if r.status_code == 401 and self._refresh_fn and not refreshed:
+                self._refresh_fn()
+                refreshed = True
                 continue
             if r.status_code in self.RETRY_STATUS and attempt < tries - 1:
                 wait = r.headers.get("Retry-After") if hasattr(r, "headers") else None
@@ -255,12 +262,21 @@ def pull(g: Graph, drive_id: str, folder: str, dest: Path, dry_run: bool = False
     if dry_run:
         return n
     base = folder.strip("/")
-    for rel, it in todo:
+    n["failed"], failed = 0, []
+    for k, (rel, it) in enumerate(todo, 1):
         local = Path(dest) / (rel[len(base):].lstrip("/") if base and rel.startswith(base) else rel)
-        if g.download(drive_id, it, local):
-            n["downloaded"] += 1
-        else:
-            n["unchanged"] += 1
+        try:
+            if g.download(drive_id, it, local):
+                n["downloaded"] += 1
+            else:
+                n["unchanged"] += 1
+        except Exception as e:             # one bad file must not stop a 10 000-file run
+            n["failed"] += 1
+            failed.append(f"{rel}: {e}"[:300])
+        if k % 500 == 0:
+            print(f"  ... {k}/{len(todo)} files ({n['downloaded']} new, {n['failed']} failed)", file=sys.stderr, flush=True)
+    if failed:
+        print("failed files:", *failed[:50], sep="\n  ", file=sys.stderr)
     return n
 
 
@@ -276,12 +292,14 @@ def connect(env_file: Path | None = None) -> Graph:
     auth = Auth(env["TENANT_ID"], env["CLIENT_ID"], _cache_path())
     tok: dict = {}
 
-    def token():  # tokens last ~1 h: renew silently (from the cache) every 45 min on long downloads
-        import time
-        if "t" not in tok or time.time() - tok["at"] > 45 * 60:
-            tok["t"], tok["at"] = auth.token(), time.time()
+    def token():  # tokens last ~1 h; a 401 forces a new one (refresh), no new sign-in needed
+        if "t" not in tok:
+            tok["t"] = auth.token()
         return tok["t"]
-    return Graph(token)
+
+    def refresh():
+        tok["t"] = auth.token(force=True)
+    return Graph(token, refresh_fn=refresh)
 
 
 def cli_main(action: str, target: str | None, path: str = "", dest: Path | None = None,

@@ -144,3 +144,34 @@ def test_module_never_writes_to_graph():
     src = inspect.getsource(sharepoint)
     for verb in (".post(", ".put(", ".patch(", ".delete("):
         assert verb not in src
+
+
+def test_401_refreshes_token_once_and_retries():
+    tokens = iter(["old", "new"])
+    cur = {"t": next(tokens)}
+
+    class S:
+        def __init__(self):
+            self.seen = []
+
+        def get(self, url, headers=None, params=None, timeout=None):
+            self.seen.append(headers["Authorization"])
+            return FakeResp({"ok": 1}) if headers["Authorization"] == "Bearer new" else FakeResp({}, status=401)
+
+    s = S()
+    g = Graph(lambda: cur["t"], s, refresh_fn=lambda: cur.update(t=next(tokens)))
+    assert g.get("/me") == {"ok": 1} and s.seen == ["Bearer old", "Bearer new"]
+
+
+def test_pull_continues_after_a_failed_file(tmp_path):
+    from costing_agent.sharepoint import pull
+    ch = lambda p: GRAPH + f"/drives/D/root:/{p}:/children"
+    s = FakeSession({
+        ch("Lib"): FakeResp({"value": [{"name": "12686", "folder": {}}]}),
+        ch("Lib/12686"): FakeResp({"value": [
+            {"id": "a", "name": "a.xlsx", "size": 3}, {"id": "b", "name": "b.xlsx", "size": 3}]}),
+        GRAPH + "/drives/D/items/a/content": FakeResp(None, status=403),
+        GRAPH + "/drives/D/items/b/content": FakeResp(None, content=b"abc"),
+    })
+    n = pull(Graph(lambda: "t", s), "D", "Lib", tmp_path)
+    assert n["failed"] == 1 and n["downloaded"] == 1
