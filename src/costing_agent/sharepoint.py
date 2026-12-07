@@ -179,11 +179,16 @@ class Graph:
         if dest.is_file() and dest.stat().st_size == item.get("size") and \
                 dest.stat().st_mtime >= _ts(item.get("lastModifiedDateTime")):
             return False
-        r = self._send(f"{GRAPH}/drives/{drive_id}/items/{item['id']}/content", timeout=300)
+        # (connect, read) timeout: a connection that goes silent for 60 s fails and is retried
+        r = self._send(f"{GRAPH}/drives/{drive_id}/items/{item['id']}/content", timeout=(15, 60))
         if r.status_code >= 400:
             raise RuntimeError(f"download {item.get('name')} -> {r.status_code}")
+        if not r.content and item.get("size"):
+            raise RuntimeError(f"download {item.get('name')}: 0 bytes received, {item['size']} expected")
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(r.content)
+        tmp = dest.with_name(dest.name + ".part")     # never leave a half-written file under the real name
+        tmp.write_bytes(r.content)
+        tmp.replace(dest)
         return True
 
     # --- lists (Sales Order List) ----------------------------------------------------------
@@ -236,7 +241,7 @@ def plan_pull(g: Graph, drive_id: str, folder: str = "", max_depth: int = 3, max
 
 
 def pull(g: Graph, drive_id: str, folder: str, dest: Path, dry_run: bool = False,
-         plan_csv: Path | None = None, **kw) -> dict:
+         plan_csv: Path | None = None, reuse_list: bool = False, **kw) -> dict:
     """Mirror the costing-relevant files of a library folder into dest (unchanged files are skipped).
 
     plan_csv: also write the list of files (path, size, modified) - useful after a dry run.
@@ -249,7 +254,18 @@ def pull(g: Graph, drive_id: str, folder: str, dest: Path, dry_run: bool = False
         jobs.append(job)
         if len(jobs) % 50 == 0:
             print(f"  ... {len(jobs)} job folders listed", file=sys.stderr, flush=True)
-    todo = plan_pull(g, drive_id, folder, progress=seen, **kw)
+    import json
+    saved = Path(dest) / ".sp_file_list.json"      # the listing, so a resumed run skips re-listing
+    if reuse_list and saved.is_file():
+        todo = [(rel, it) for rel, it in json.loads(saved.read_text(encoding="utf-8"))]
+        jobs = sorted({rel.split("/")[1 if folder else 0][:5] for rel, _ in todo})
+        print(f"  reusing saved file list: {len(todo)} files", file=sys.stderr, flush=True)
+    else:
+        todo = plan_pull(g, drive_id, folder, progress=seen, **kw)
+        if not dry_run:
+            saved.parent.mkdir(parents=True, exist_ok=True)
+            keep = ("id", "name", "size", "lastModifiedDateTime")
+            saved.write_text(json.dumps([(rel, {k: it.get(k) for k in keep}) for rel, it in todo]), encoding="utf-8")
     n = {"job_folders": len(jobs), "files": len(todo),
          "mb": round(sum(it.get("size", 0) for _, it in todo) / 2**20, 1), "downloaded": 0, "unchanged": 0}
     if plan_csv:
@@ -304,7 +320,7 @@ def connect(env_file: Path | None = None) -> Graph:
 
 def cli_main(action: str, target: str | None, path: str = "", dest: Path | None = None,
              dry_run: bool = False, digits: int = 5, ids: Path | None = None, plan_csv: Path | None = None,
-             max_mb: float = 50) -> None:
+             max_mb: float = 50, reuse_list: bool = False) -> None:
     g = connect()
     if action == "pull":
         if not (target and dest):
@@ -313,7 +329,8 @@ def cli_main(action: str, target: str | None, path: str = "", dest: Path | None 
         if ids:
             import re
             only = set(re.findall(r"\d+", Path(ids).read_text(encoding="utf-8")))
-        print(pull(g, target, path, dest, dry_run, plan_csv=plan_csv, digits=digits, only=only, max_mb=max_mb))
+        print(pull(g, target, path, dest, dry_run, plan_csv=plan_csv, reuse_list=reuse_list,
+                   digits=digits, only=only, max_mb=max_mb))
         return
     if action == "whoami":
         me = g.me()

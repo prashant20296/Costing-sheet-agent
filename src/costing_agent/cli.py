@@ -140,6 +140,7 @@ def main(argv: list[str] | None = None) -> None:
     p6.add_argument("--ids", type=Path, help="pull: text file of job numbers to fetch (others skipped)")
     p6.add_argument("--plan-csv", type=Path, help="pull: write the file list here")
     p6.add_argument("--max-mb", type=float, default=50, help="pull: skip files larger than this")
+    p6.add_argument("--reuse-list", action="store_true", help="pull: reuse the file list saved by the last run")
     a = ap.parse_args(argv)
     if a.cmd == "batch":
         from .packages import run_all
@@ -147,7 +148,7 @@ def main(argv: list[str] | None = None) -> None:
         return
     if a.cmd == "sp":
         from .sharepoint import cli_main
-        cli_main(a.action, a.target, a.path, a.dest, a.dry_run, a.digits, a.ids, a.plan_csv, a.max_mb)
+        cli_main(a.action, a.target, a.path, a.dest, a.dry_run, a.digits, a.ids, a.plan_csv, a.max_mb, a.reuse_list)
         return
     if a.cmd == "manifest":
         from .manifest import build_manifest, read_inventory, write_manifest

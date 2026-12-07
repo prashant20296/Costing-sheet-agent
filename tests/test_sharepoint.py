@@ -175,3 +175,26 @@ def test_pull_continues_after_a_failed_file(tmp_path):
     })
     n = pull(Graph(lambda: "t", s), "D", "Lib", tmp_path)
     assert n["failed"] == 1 and n["downloaded"] == 1
+
+
+def test_pull_saves_list_and_resume_skips_listing(tmp_path):
+    from costing_agent.sharepoint import pull
+    ch = lambda p: GRAPH + f"/drives/D/root:/{p}:/children"
+    s = FakeSession({
+        ch("Lib"): FakeResp({"value": [{"name": "12686", "folder": {}}]}),
+        ch("Lib/12686"): FakeResp({"value": [{"id": "a", "name": "a.xlsx", "size": 3}]}),
+        GRAPH + "/drives/D/items/a/content": FakeResp(None, content=b"abc"),
+    })
+    g = Graph(lambda: "t", s)
+    assert pull(g, "D", "Lib", tmp_path)["downloaded"] == 1
+    s.calls.clear()
+    n = pull(g, "D", "Lib", tmp_path, reuse_list=True)
+    assert n["unchanged"] == 1 and not any("children" in c[0] for c in s.calls)
+    assert not list(tmp_path.rglob("*.part"))
+
+
+def test_empty_download_is_an_error(tmp_path):
+    s = FakeSession({GRAPH + "/drives/D/items/a/content": FakeResp(None, content=b"")})
+    import pytest
+    with pytest.raises(RuntimeError, match="0 bytes"):
+        Graph(lambda: "t", s).download("D", {"id": "a", "name": "x.pdf", "size": 10}, tmp_path / "x.pdf")
