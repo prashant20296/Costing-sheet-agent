@@ -64,13 +64,20 @@ for inq, g in need.groupby("inquiry_id"):
                  "draft_rate_kg": round(rate_draft, 2) if rate_draft else None,
                  "actual_rate_kg": round(rate_act, 2) if rate_act else None,
                  "rate_err_pct": round((rate_draft / rate_act - 1) * 100, 1) if rate_draft and rate_act else None,
+                 "actual_kg": s["weight_kg"], "actual_total": s["final_total"],
+                 "kg_err_pct": round((d.total_kg / s["weight_kg"] - 1) * 100, 1) if rate_act and d.total_kg else None,
+                 "offer_total": s["offer_total"],
+                 "vs_offer_pct": round((d.final_total / s["offer_total"] - 1) * 100, 1)
+                 if s["offer_total"] and s["offer_total"] > 0 and d.final_total else None,
+                 "weight_cover_pct": round(100 * sum(1 for i in d.items if i.unit_kg or i.bought_out) / max(len(d.items), 1)),
                  "flags": len(d.flags), "compared_with": next((f for f in d.flags if f.startswith("cost profile")), "")[34:90]})
 
 P, J = pd.DataFrame(parts), pd.DataFrame(jobs)
 P.to_csv("data/interim/backtest_pkg8_parts.csv", index=False)
 J.to_csv("data/interim/backtest_pkg8_jobs.csv", index=False)
 pd.set_option("display.width", 200)
-print(J.to_string(index=False))
+print(J[["inquiry_id", "lines", "weight_cover_pct", "draft_kg", "draft_rate_kg", "actual_rate_kg", "rate_err_pct",
+         "draft_total", "offer_total", "vs_offer_pct"]].to_string(index=False))
 if len(P):
     print(f"\nparts compared: {len(P)} in {P['inquiry_id'].nunique()} jobs")
     for src, g in P.groupby("source"):
@@ -79,3 +86,8 @@ if len(P):
 r = J.dropna(subset=["rate_err_pct"])
 if len(r):
     print(f"\nprice per kg: {len(r)} jobs, median |error| {r['rate_err_pct'].abs().median():.1f}%")
+o = J.dropna(subset=["vs_offer_pct"])
+o = o[o["weight_cover_pct"] >= 90]
+if len(o):
+    print(f"draft total vs offer sent, jobs with >=90% of lines weighed: {len(o)} jobs, "
+          f"median |error| {o['vs_offer_pct'].abs().median():.1f}%")

@@ -64,7 +64,11 @@ def material_family(text) -> str:
 
 
 def rfq_material(need: pd.DataFrame) -> str | None:
-    """The RFQ's overall material, from its BOM file names ('24060 - SS_BOM_47 systems.xlsx')."""
+    """The RFQ's overall material: stated in the BOM header ('Material: S275'), else from file names."""
+    if "spec_material" in need.columns:
+        stated = {material_hint(v) for v in need["spec_material"].dropna()} - {None}
+        if len(stated) == 1:
+            return stated.pop()
     files = need["source"].dropna() if "source" in need.columns else []
     # a bare 'SS' in a file name is ambiguous ('SS_BOM' = solar structure in 13730): drop it here
     hints = {material_hint(re.sub(r"\bss\b", " ", re.sub(r"[_\-]", " ", str(f)), flags=re.I)) for f in files}
@@ -166,8 +170,11 @@ def build_items(need: pd.DataFrame, library: pd.DataFrame, rules: dict,
     for k, r in enumerate(need.itertuples(index=False), 1):
         part = str(r.part_no) if isinstance(r.part_no, str) and r.part_no.strip() else None
         given = material_hint(r.material) or material_hint(r.description) or default_family
+        sets = _num(getattr(r, "sets", None))
         it = Item(line=k, part_no=part, description=r.description, material=r.material,
-                  family=given or "steel", qty=_num(r.qty))
+                  family=given or "steel", qty=_num(r.qty) * sets if _num(r.qty) and sets else _num(r.qty))
+        if sets and _num(r.qty):
+            it.flags.append(f"qty = {_num(r.qty):g} per {getattr(r, 'block', None) or 'set'} x {sets:g}")
         if it.qty is None:
             it.flags.append("no quantity in the customer BOM")
         row = lib.loc[part] if part and part in lib.index else None
@@ -313,7 +320,13 @@ def make_draft(inquiry_id: str, need: pd.DataFrame, library: pd.DataFrame, histo
     if profiles:
         jobs, why = comparable_jobs(profiles, need, customer, exclude_job)
         texts = list(rfq_texts or []) + list(need["description"].dropna()) +             (list(need["material"].dropna()) if "material" in need.columns else [])
-        costs = build_costs_from_jobs(items, history, profiles, jobs, why, rfq_finish(texts))
+        finish = rfq_finish(texts)
+        stated = list(need["spec_finish"].dropna().unique()) if "spec_finish" in need.columns else []
+        if stated:                       # the BOM header outranks drawing notes ('Coating: HDG only')
+            finish = rfq_finish(stated)
+            if "painting" not in finish:
+                finish.pop("painting", None)
+        costs = build_costs_from_jobs(items, history, profiles, jobs, why, finish)
     else:
         costs = build_costs(items, history, finish)
     flags = [f"line {i.line} {i.part_no or i.description}: {f}" for i in items for f in i.flags]

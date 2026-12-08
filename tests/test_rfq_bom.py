@@ -95,3 +95,27 @@ def test_sections_bolts_and_total_rows(tmp_path):
     assert c.kind == "channel" and c.length_mm is None
     assert b.kind == "fastener"
     assert (pl.kind, pl.length_mm, pl.width_mm, pl.thickness_mm) == ("plate", 250, 250, 10)
+
+
+def test_blocks_side_tables_and_specs(tmp_path):
+    p = _wb(tmp_path, [["Material", "S275"], ["Coating", "HDG only"],
+                       [None, "TYPICAL NO", "Qty"], [None, "I-152-A/B-1", 15, None, None, None, None, "Anchor Bolts"],
+                       [None, "ITEM", "QTY", "UOM", "SIZE", "DESCRIPTON", "APPROX. WT", "ITEM", "SIZE", "QTY"],
+                       [None, "006", 1, "No", "250mm x 250mm x 10mm", "FLOOR STAND BASE PLATE", 4.91, "061", "M12 x 140", 4],
+                       [None, "001", 500, "mm", "50mm x 50mm x 6mm", "Angle", 2.25],
+                       [None, None, None, None, None, "Weight/Pc.", 7.16],
+                       [None, "TYPICAL NO", "Qty"], [None, "I-152-A/B-2", 25],
+                       [None, "ITEM", "QTY", "UOM", "SIZE", "DESCRIPTON", "APPROX. WT"],
+                       [None, "001", 1000, "mm", "50mm x 50mm x 6mm", "Angle", 4.5]])
+    a, b, c = read_bom(p)
+    assert (a.block, a.sets, a.qty) == ("I-152-A/B-1", 15, 1)      # the bolts' QTY to the right is not added
+    assert (b.block, b.sets) == ("I-152-A/B-1", 15) and (c.block, c.sets, c.qty) == ("I-152-A/B-2", 25, 1000)
+    assert (a.spec_material, a.spec_finish) == ("S275", "HDG only")
+
+
+def test_total_quantity_column_wins_over_system_columns(tmp_path):
+    p = _wb(tmp_path, [["Item no.", "Description", "Drawing number", "Quantity", "Quantity", "Quantity", "Total"],
+                       [None, None, None, "per item", "System 1", "System 2", "Quantity"],
+                       ["1.1", "Anchor plate (16 mm)", "57000001", 4, 720, 16, 736]])
+    (l,) = read_bom(p)
+    assert l.qty == 736 and "total col" in l.sources

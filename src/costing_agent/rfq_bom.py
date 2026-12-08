@@ -22,7 +22,7 @@ FIELD_RULES: list[tuple[str, str]] = [
     ("width", r"^width|^w\.?$|^w\s*\(mm\)"),
     ("length", r"length|^l\.?$|^lg\.?$|^l\s*\(mm\)"),
     ("part_no", r"part\s*(no|number|nr)|item\s*code|^code$|drawing\s*number|^drawing\b|^mark$|article"),
-    ("qty_total", r"total\s*qty|^t\.?\s*qty|qty\s*total|^total$"),
+    ("qty_total", r"total\s*qty|total\s*quantit|^t\.?\s*qty|qty\s*total|^total$"),
     ("qty", r"qty|quantit|^nos?\.?$|no\.?\s*of"),
     ("unit", r"^(unit|uom|u\.?o\.?m\.?|unit\s*of\s*measure|unite)$"),
     ("material", r"material|grade|\bmoc\b"),
@@ -132,6 +132,10 @@ class NeedLine:
     total_weight_kg: float | None = None
     kind: str | None = None
     size_text: str | None = None
+    block: str | None = None    # support type / tag the item belongs to ('I-152-A/B-1')
+    sets: float | None = None   # how many of that block are ordered (qty is per one block)
+    spec_material: str | None = None   # stated once in the BOM header: 'Material: S275'
+    spec_finish: str | None = None     # 'Coating: HDG only'
     sources: str = ""           # which value came from which column / parse, e.g. "t:parsed(desc)"
     flags: list = field(default_factory=list)
 
@@ -184,16 +188,68 @@ def read_sheet(ws, file_label: str) -> list[NeedLine]:
     return read_rows([tuple(r) for r in ws.iter_rows(values_only=True)], file_label, ws.title)
 
 
+BLOCK_HDR = re.compile(r"typical\s*(no|number)|tag\s*(no|number)|support\s*type", re.I)
+SPEC_LABELS = {"material": re.compile(r"^(material|moc|grade)\s*:?$", re.I),
+               "finish": re.compile(r"^(coating|finish|surface\s*(treatment|protection)|painting)\s*:?$", re.I)}
+
+
+def sheet_specs(rows: list[tuple]) -> dict[str, str]:
+    """'Material | S275', 'Coating | HDG only' stated once in a BOM's header area (first 25 rows)."""
+    out: dict[str, str] = {}
+    for row in rows[:25]:
+        cells = [_txt(v) for v in row]
+        if sum(1 for c in cells if c and _num(c) is None) > 4:
+            continue                  # a table header row ('MATERIAL | finish | thickness'), not 'Material: S275'
+        for i, c in enumerate(cells):
+            for key, pat in SPEC_LABELS.items():
+                if c and pat.match(c) and key not in out:
+                    val = next((v for v in cells[i + 1:i + 4] if v and _num(v) is None), None)
+                    if val and len(val) < 60 and not re.fullmatch(r"(m2|m|kgs?|nos?|lots?|sqm|mtr|pcs)\.?", val, re.I):
+                        out[key] = val
+    return out
+
+
+def block_counts(rows: list[tuple]) -> dict[int, tuple[str, float]]:
+    """{row index: (block tag, count)} for blocks headed 'TYPICAL NO | Qty' / 'Tag No | Qty' + 'I-016 | 343'.
+    The count applies to the rows after the tag row, until the next block."""
+    marks = []
+    for i, row in enumerate(rows[:-1]):
+        cells = [_txt(v) for v in row]
+        if any(c and BLOCK_HDR.search(c) for c in cells) and any(c and re.match(r"^qty|^quantity|^nos", c, re.I) for c in cells):
+            nxt = rows[i + 1]
+            tag = next((_txt(v) for v in nxt if _txt(v) and _num(v) is None), None)
+            cnt = next((_num(v) for v in nxt if _num(v) is not None), None)
+            if tag and cnt:
+                marks.append((i + 1, tag, cnt))
+    out: dict[int, tuple[str, float]] = {}
+    for k, (start, tag, cnt) in enumerate(marks):
+        end = marks[k + 1][0] - 1 if k + 1 < len(marks) else len(rows)
+        for r in range(start + 1, end):
+            out[r] = (tag, cnt)
+    return out
+
+
 def read_rows(rows: list[tuple], file_label: str, sheet: str) -> list[NeedLine]:
     """Any table as rows of cells (Excel sheet, PDF table ...) -> need lines."""
     h = find_header(rows)
     if not h:
         return []
     start, span, cols = h
+    # a second ITEM / description / size column starts a side table (bolts list to the right): drop it
+    seen, side = set(), None
+    for c in sorted(cols):
+        f = cols[c]
+        if f in ("item", "description", "profile", "part_no") and f in seen:
+            side = c
+            break
+        seen.add(f)
+    if side is not None:
+        cols = {c: f for c, f in cols.items() if c < side}
     by_field: dict[str, list[int]] = {}
     for c, f in cols.items():
         by_field.setdefault(f, []).append(c)
     out, blanks = [], 0
+    blocks, specs = block_counts(rows), sheet_specs(rows)
     for r_i in range(start + span, len(rows)):
         row = rows[r_i]
         get = lambda f, i=0: row[by_field[f][i]] if f in by_field and by_field[f][i] < len(row) else None
@@ -250,6 +306,10 @@ def read_rows(rows: list[tuple], file_label: str, sheet: str) -> list[NeedLine]:
                 if getattr(ln, attr) is None and parsed.get(key) is not None:
                     setattr(ln, attr, parsed[key])
                     src.append(f"{attr}:parsed({name})")
+        if r_i in blocks:
+            ln.block, ln.sets = blocks[r_i]
+            src.append("sets:block count")
+        ln.spec_material, ln.spec_finish = specs.get("material"), specs.get("finish")
         ln.sources = "; ".join(src)
         out.append(ln)
     return out
@@ -266,9 +326,14 @@ def is_uem_file(rel_path: str) -> bool:
 def read_bom(path: Path, file_label: str | None = None) -> list[NeedLine]:
     wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
     try:
-        lines = []
+        lines, specs = [], {}
         for ws in wb.worksheets:
             lines += read_sheet(ws, file_label or Path(path).name)
+            for k, v in sheet_specs([tuple(r) for r in ws.iter_rows(max_row=25, values_only=True)]).items():
+                specs.setdefault(k, v)
+        for ln in lines:              # 'Material' / 'Coating' stated once apply to the whole file
+            ln.spec_material = ln.spec_material or specs.get("material")
+            ln.spec_finish = ln.spec_finish or specs.get("finish")
         return lines
     finally:
         wb.close()

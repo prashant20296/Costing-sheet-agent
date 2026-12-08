@@ -40,7 +40,25 @@ for _, f in xl.iterrows():
 
 L = pd.DataFrame(lines)
 F = pd.DataFrame(per_file)
+# a sheet found identically in 2+ different files of one RFQ (same name, same support tags) is a shared
+# template or an earlier lot copied along, not this RFQ's scope ('LOT-1' / 'Sheet1' in 12599's three files)
+L["template_sheet"] = False
+if "block" in L.columns:
+    sig = (L.dropna(subset=["block"]).groupby(["inquiry_id", "file", "sheet"])["block"]
+           .apply(lambda b: "|".join(sorted(set(b)))).reset_index(name="tags"))
+    dup = sig.groupby(["inquiry_id", "sheet", "tags"])["file"].transform("nunique") >= 2
+    copies = sig[dup & sig["file"].map(lambda f: "copy" not in str(f).lower())]
+    # copies of the same file (a 'wetransfer' re-send) are not templates: they hold the same scope
+    keep_one = copies.groupby(["inquiry_id", "sheet", "tags"])["file"].transform(
+        lambda f: f.str.replace(r"^.*[\/]", "", regex=True).nunique() >= 2)
+    tmpl = copies[keep_one][["inquiry_id", "file", "sheet"]]
+    if len(tmpl):
+        mark = L.set_index(["inquiry_id", "file", "sheet"]).index.isin(tmpl.set_index(["inquiry_id", "file", "sheet"]).index)
+        L.loc[mark, "template_sheet"] = True
+        for (inq, sh), g in tmpl.groupby(["inquiry_id", "sheet"]):
+            print(f"{inq}: sheet '{sh}' is identical in {g['file'].nunique()} files: treated as template, left out")
 L.to_csv(f"{OUT}_lines.csv", index=False)
+L = L[~L["template_sheet"]]
 F.to_csv(f"{OUT}_files.csv", index=False)
 print(F["status"].str.split(":").str[0].value_counts().to_string(), "\n")
 print(len(L), "need lines from", L["inquiry_id"].nunique(), "inquiries")
@@ -51,10 +69,15 @@ print(L["kind"].value_counts(dropna=False).to_string())
 # customer need: one row per inquiry + item (part no, else description + size); the same item shows up on
 # several sheets and in copies of a file. Keep the line with the most filled fields, fill gaps from the others.
 VALS = ["description", "profile", "material", "qty", "unit", "length_mm", "width_mm", "thickness_mm",
-        "unit_weight_kg", "total_weight_kg", "kind", "size_text"]
-L["key"] = L["part_no"].fillna(L["description"].fillna("") + " | " + L["size_text"].fillna(""))
+        "unit_weight_kg", "total_weight_kg", "kind", "size_text", "block", "sets", "spec_material", "spec_finish"]
+for c in ("block", "sets", "spec_material", "spec_finish"):
+    if c not in L.columns:
+        L[c] = None
+# an item is the same item only within the same block (support type): the angle of type A/B-1 is not B-2's
+L["key"] = L["part_no"].fillna(L["description"].fillna("") + " | " + L["size_text"].fillna(""))     + " @ " + L["block"].fillna("")
 L["filled"] = L[VALS].notna().sum(axis=1)
-L = L.sort_values(["inquiry_id", "key", "filled"], ascending=[True, True, False])
+L["total_qty"] = L["sources"].fillna("").str.contains("qty:total col")   # an order total beats per-system lines
+L = L.sort_values(["inquiry_id", "key", "total_qty", "filled"], ascending=[True, True, False, False])
 need = L.groupby(["inquiry_id", "key"], sort=False).agg(
     part_no=("part_no", "first"), **{c: (c, "first") for c in VALS},
     seen_in=("file", lambda s: len(set(s))), source=("file", "first"), sheet=("sheet", "first"), row=("row", "first"),
