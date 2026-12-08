@@ -25,6 +25,11 @@ class BOQLine:
     total_area_m2: Optional[float] = None
     unit_price: Optional[float] = None
     amount: Optional[float] = None
+    # trading sheets (package 6): supplier price -> landed cost -> quoted (unit_price is the quote)
+    supplier_unit_cost: Optional[float] = None
+    landed_unit_cost: Optional[float] = None
+    currency: Optional[str] = None           # of the supplier price
+    quoted_currency: Optional[str] = None
 
 
 @dataclass

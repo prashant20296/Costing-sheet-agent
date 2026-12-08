@@ -39,22 +39,29 @@ HEADER_ROLES = [
 ]
 
 
-def map_header(row: Row) -> dict[int, str]:
+# extended reading (fallback only): newer template names ('MOC', 'Total Qy.')
+EXTENDED_ROLES = [("total_qty", r"total\s*qt?y"), ("material", r"^moc$")]
+
+
+def map_header(row: Row, extended: bool = False) -> dict[int, str]:
     roles: dict[int, str] = {}
     for col, c in sorted(row.items()):
         if not c.is_text:
             continue
         t = re.sub(r"\s+", " ", c.text.lower()).strip()
-        for role, pat in HEADER_ROLES:
+        for role, pat in HEADER_ROLES + (EXTENDED_ROLES if extended else []):
             if re.search(pat, t) and role not in roles.values():
                 roles[col] = role
                 break
     return roles
 
 
-def is_header(row: Row) -> dict[int, str] | None:
-    roles = map_header(row)
+def is_header(row: Row, extended: bool = False) -> dict[int, str] | None:
+    roles = map_header(row, extended)
     texts = [c for c in row.values() if c.is_text]
+    if extended:   # only titles within the table's own width count: a side table further right
+        edge = max(roles) + 1 if roles else 0      # (a welding 'Size | Joints | Inch Dia' calc) is not noise
+        texts = [c for c in texts if c.col <= edge]
     if len(roles) >= 4 and len(roles) / max(len(texts), 1) >= 0.7:
         return roles
     return None
@@ -130,13 +137,18 @@ def _is_boq_end(row: Row) -> bool:
     return False
 
 
-def parse_list_sheet(sheet: str, rows: list[Row]) -> Scenario:
+def parse_list_sheet(sheet: str, rows: list[Row], extended: bool = False) -> Scenario:
+    """extended=False is the original reading. extended=True (a fallback when that finds no cost lines)
+    also reads a header-less build-up under the BOQ ('Materials Cost | qty | amount'), newer header names
+    and BOQ headers with a side table to their right."""
     sc = Scenario(sheet=sheet, layout="cost_list")
     state: tuple[str, dict[int, str]] | None = None  # ('boq'|'cost', roles)
     title_set = False
     boq_subtotal: dict[str, float] = {}
+    last_cost_row = 0
+    amount_col = None                 # implicit build-up: the column its proven rows keep amounts in
     for row in rows:
-        roles = is_header(row)
+        roles = is_header(row, extended)
         if roles:
             kind = "boq" if ({"material", "total_weight"} & set(roles.values())) else "cost"
             state = (kind, roles)
@@ -152,7 +164,7 @@ def parse_list_sheet(sheet: str, rows: list[Row]) -> Scenario:
             continue
         kind, roles = state
         inv = _inv(roles)
-        if kind == "boq":
+        if kind == "boq" and not extended:          # original reading
             if _is_boq_end(row):
                 boq_subtotal = {
                     "weight": _num(row, inv.get("total_weight")) or 0.0,
@@ -165,12 +177,89 @@ def parse_list_sheet(sheet: str, rows: list[Row]) -> Scenario:
             if line:
                 sc.boq.append(line)
             continue
-        _parse_cost_row(sc, row, inv)
-    _finish_list(sc, boq_subtotal)
+        if kind == "boq":
+            implicit = _implicit_cost_roles(row)
+            lab = _label_cell(row)
+            if implicit and lab is not None and classify_label(lab.text) == "final_total":
+                implicit = None                    # the BOQ's own 'Total' row is not the build-up
+            if _is_boq_end(row):
+                if not boq_subtotal or _num(row, inv.get("amount")):
+                    boq_subtotal = {
+                        "weight": _num(row, inv.get("total_weight")) or 0.0,
+                        "amount": _num(row, inv.get("amount")) or 0.0,
+                        "area": _num(row, inv.get("total_area")) or 0.0,
+                    }
+                if not implicit:
+                    state = ("after_boq", roles)   # the build-up may start a few rows further down
+                    continue
+            elif not any(c.is_text for c in row.values()) and \
+                    any((c.formula or "").upper().startswith("=SUM") for c in row.values()):
+                boq_subtotal = {    # unlabelled '=SUM(J3:J15)' row: the BOQ subtotal, not an item
+                    "weight": _num(row, inv.get("total_weight")) or 0.0,
+                    "amount": _num(row, inv.get("amount")) or 0.0,
+                    "area": _num(row, inv.get("total_area")) or 0.0,
+                }
+                continue
+            else:
+                line = _parse_boq_row(sheet, row, inv)
+                if line:
+                    sc.boq.append(line)
+                    continue
+                if not implicit:
+                    continue
+            state = ("cost_implicit", implicit)   # build-up right under the items, no header row
+            inv = _inv(implicit)
+            kind = "cost_implicit"
+        if kind == "after_boq":
+            implicit = _implicit_cost_roles(row)
+            lab = _label_cell(row)
+            if not implicit or (lab is not None and classify_label(lab.text) == "final_total"):
+                continue
+            state, kind, inv = ("cost_implicit", implicit), "cost_implicit", _inv(implicit)
+            last_cost_row = next(iter(row.values())).row
+        this_row = next(iter(row.values())).row
+        if kind == "cost_implicit":
+            if "final_total" in sc.totals and this_row - last_cost_row > 2:
+                state = None          # a gap after the final price: what follows is a summary or notes
+                continue
+            lab = _label_cell(row)
+            if "final_total" in sc.totals and (lab is None or classify_label(lab.text) is None):
+                continue                     # after the final price, unknown labels are notes ('Price agreed')
+            last_cost_row = this_row
+            r_roles = _implicit_cost_roles(row) or dict(roles)  # columns can differ row to row ...
+            amt_col = next((c for c, v in r_roles.items() if v == "amount"), None)
+            if "qty" in r_roles.values() and amount_col is None:
+                amount_col = amt_col                         # proven by qty x rate or a formula on qty
+            elif amount_col and amount_col != amt_col and row.get(amount_col) is not None                     and row[amount_col].is_num:              # ... but the amount column is shared
+                r_roles = {c: v for c, v in r_roles.items() if c < amount_col and v != "amount"}
+                r_roles[amount_col] = "amount"
+            inv = _inv(r_roles)
+        _parse_cost_row(sc, row, inv, extended)
+    _finish_list(sc, boq_subtotal, extended)
     return sc
 
 
-def _parse_cost_row(sc: Scenario, row: Row, inv: dict[str, int]) -> None:
+def _implicit_cost_roles(row: Row) -> dict[int, str] | None:
+    """'Materials Cost | 1260 | 63000': a known cost label followed by numbers -> {amount col, qty col}."""
+    lab = _label_cell(row)
+    if lab is None or classify_label(lab.text) is None:
+        return None
+    nums = [c for col, c in sorted(row.items()) if c.is_num and col > lab.col]
+    if not nums:
+        return None
+    for a, b, c in zip(nums, nums[1:], nums[2:]):        # qty x rate = amount (scratch cells further right)
+        if c.value and abs(a.value * b.value - c.value) <= 0.01 * abs(c.value):
+            return {a.col: "qty", b.col: "unit_price", c.col: "amount"}
+    by_coord = {c.coord: c for c in nums}
+    for c in nums:                                         # '=C19*50': amount on qty, rate typed in
+        refs = re.findall(r"\$?([A-Z]{1,3})\$?(\d+)", c.formula or "")
+        same_row = [by_coord[f"{a}{b}"] for a, b in refs if f"{a}{b}" in by_coord]
+        if same_row:
+            return {same_row[0].col: "qty", c.col: "amount"}
+    return {nums[0].col: "amount"}                          # one value: the first number after the label
+
+
+def _parse_cost_row(sc: Scenario, row: Row, inv: dict[str, int], extended: bool = False) -> None:
     lab = _label_cell(row)
     just_after_total = sc.totals.pop("_last_was_total", None)
     amount_cell = row.get(inv.get("amount")) if inv.get("amount") else None
@@ -189,6 +278,12 @@ def _parse_cost_row(sc: Scenario, row: Row, inv: dict[str, int]) -> None:
     if amount is None:
         return  # section header or note
     if kind_or_cat in TOTAL_KINDS:
+        prev = sc.totals.get("final_total")
+        if extended and kind_or_cat == "final_total" and prev and amount > prev and re.search(r"margin|%|\+", lab.text, re.I)                 and not any(l.category == "margin" for l in sc.lines):
+            sc.lines.append(CostLine(                # 'TOTAL PRICE + 35% Margin' after 'TOTAL PRICE'
+                sheet=sc.sheet, row=lab.row, label=lab.text, category="margin", basis="pct",
+                amount=amount - prev, formula_pcts=formula_percents(amount_cell.formula),
+                label_pct=label_percent(lab.text)))
         sc.totals[kind_or_cat] = amount
         if kind_or_cat == "final_total":
             sc.totals["_last_was_total"] = 1
@@ -216,7 +311,7 @@ def _parse_cost_row(sc: Scenario, row: Row, inv: dict[str, int]) -> None:
     sc.lines.append(line)
 
 
-def _finish_list(sc: Scenario, boq_subtotal: dict[str, float]) -> None:
+def _finish_list(sc: Scenario, boq_subtotal: dict[str, float], extended: bool = False) -> None:
     if sc.boq:
         sc.total_weight_kg = boq_subtotal.get("weight") or sum(b.total_weight_kg or 0 for b in sc.boq)
         sets = Counter(b.sets for b in sc.boq if b.sets)
@@ -224,11 +319,16 @@ def _finish_list(sc: Scenario, boq_subtotal: dict[str, float]) -> None:
         ids = [b.item_no for b in sc.boq if b.item_no]
         if len(ids) != len(set(ids)):
             sc.warnings.append("item numbers repeat in the BOQ table")
-        if not any(l.category == "material" for l in sc.lines) and boq_subtotal.get("amount"):
+        mat_cost = sc.totals.get("material_subtotal") if extended else None  # 'Materials Cost' = BOQ x 1.05
+        boq_amt = boq_subtotal.get("amount")
+        if mat_cost and boq_amt and not 0.95 <= mat_cost / boq_amt <= 1.3:
+            mat_cost = None                                    # some other figure (per kg, per set ...)
+        if not any(l.category == "material" for l in sc.lines) and (mat_cost or boq_subtotal.get("amount")):
+            amt = mat_cost or boq_subtotal["amount"]
             sc.lines.insert(0, CostLine(
-                sheet=sc.sheet, row=0, label="Materials (BOQ subtotal)", category="material", basis="per_kg",
-                qty=sc.total_weight_kg, uom="Kgs.", amount=boq_subtotal["amount"],
-                rate=(boq_subtotal["amount"] / sc.total_weight_kg) if sc.total_weight_kg else None))
+                sheet=sc.sheet, row=0, label="Materials cost" if mat_cost else "Materials (BOQ subtotal)",
+                category="material", basis="per_kg", qty=sc.total_weight_kg, uom="Kgs.", amount=amt,
+                rate=(amt / sc.total_weight_kg) if sc.total_weight_kg else None))
     if sc.total_weight_kg is None:
         mat = next((l for l in sc.lines if l.category == "material" and l.basis == "per_kg" and l.qty), None)
         sc.total_weight_kg = mat.qty if mat else None
@@ -526,9 +626,16 @@ def parse_sheet(sheet: str, rows: list[Row]) -> Scenario:
         sc = parse_band_sheet(sheet, rows, band)
     else:
         sc = parse_list_sheet(sheet, rows)
+    if not [l for l in sc.lines if l.row]:      # no real cost lines (row 0 = material line added by us)
+        ext = parse_list_sheet(sheet, rows, extended=True)
+        if [l for l in ext.lines if l.row]:
+            sc = ext
     if not sc.lines and not sc.boq:
         from .parse_buildup import parse_buildup_sheet     # last resort: the estimator's own working
         sc = parse_buildup_sheet(sheet, rows)
+    if not sc.lines and not sc.boq:
+        from .parse_trading import parse_trading_sheet     # supplier -> landed -> quoted (package 6)
+        sc = parse_trading_sheet(sheet, rows)
     if not sc.lines and not sc.boq:
         from .parse_priced_boq import parse_priced_boq_sheet
         sc = parse_priced_boq_sheet(sheet, rows)
