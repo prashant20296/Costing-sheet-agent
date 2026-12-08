@@ -639,6 +639,8 @@ def parse_sheet(sheet: str, rows: list[Row]) -> Scenario:
     if not sc.lines and not sc.boq:
         from .parse_priced_boq import parse_priced_boq_sheet
         sc = parse_priced_boq_sheet(sheet, rows)
+        if not sc.boq:                   # price columns named by currency ('AED/total', 'USD/UOM', 'U.P | T.P')
+            sc = parse_priced_boq_sheet(sheet, rows, extended=True)
     for c in errors:
         sc.warnings.append(f"{c.coord}: error value {c.value}")
     if not sc.lines and not sc.boq:

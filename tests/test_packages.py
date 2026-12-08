@@ -31,6 +31,22 @@ def test_build_manifest_flags_second_folder(tmp_path):
     assert any("second folder" in f for f in rows[0].flags)
 
 
+def test_costing_from_inventory_name_then_xls(tmp_path):
+    from costing_agent.manifest import InquiryRow
+    d = _mk(tmp_path, "13160")
+    (d / "13160_R0.xlsx").write_bytes(b"x")                    # name says nothing about costing
+    (d / "customer BOQ.xlsx").write_bytes(b"x")
+    inv = {"13160": InquiryRow(inquiry_id="13160", inv_costing_files="13160_R0.xlsx")}
+    rows, _ = build_manifest(inv, [tmp_path])
+    assert rows[0].parse_ready and rows[0].primary_costing == "13160_R0.xlsx"
+    assert "costing taken from inventory file name" in rows[0].flags
+    e = _mk(tmp_path, "13048")
+    (e / "UEM_13048_2025_R0_Costing_10M pole.xls").write_bytes(b"x")
+    rows, _ = build_manifest({}, [e.parent])
+    r = next(r for r in rows if r.inquiry_id == "13048")
+    assert r.parse_ready and r.primary_costing.endswith(".xls")
+
+
 def test_load_packages_relative_paths(tmp_path):
     cfg = tmp_path / "packages.toml"
     cfg.write_text('inventory = "inv.xlsx"\n[[package]]\nnumber = 1\nname = "Enclosures"\nroots = ["p1"]\n',

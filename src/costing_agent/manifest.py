@@ -268,9 +268,23 @@ def build_manifest(inventory: dict[str, InquiryRow], roots: list[Path],
                 pc = _pick(boq, "bom", inq_id, {".xlsx": 0, ".xlsm": 1})
                 row.primary_costing, row.parse_ready = pc.rel_path, True
                 row.flags.append("costing guessed: priced BOQ in revision folder")
+        if not pc:   # fallback: the costing file the inventory names (estimators name files freely)
+            inv_names = {n.strip().lower() for n in (row.inv_costing_files or "").split("|") if n.strip()}
+            named = [f for f in files if Path(f.rel_path).name.lower() in inv_names
+                     and f.ext in (".xlsx", ".xlsm", ".xls")]
+            if named:
+                for f in named:
+                    f.label = "costing_sheet"
+                pc = _pick(named, "costing_sheet", inq_id, {".xlsx": 0, ".xlsm": 1, ".xls": 2})
+                row.primary_costing, row.parse_ready = pc.rel_path, True
+                row.flags.append("costing taken from inventory file name")
+        if not pc:   # last resort: an old .xls costing (converted with LibreOffice when parsed)
+            pc = _pick(files, "costing_sheet", inq_id, {".xls": 0})
+            if pc:
+                row.primary_costing, row.parse_ready = pc.rel_path, True
+                row.flags.append("costing only as .xls (converted when parsed)")
         if not pc:
-            xls = [f for f in files if f.label == "costing_sheet" and f.ext == ".xls"]
-            row.flags.append("costing only as .xls (save as .xlsx)" if xls else "no costing workbook found by name")
+            row.flags.append("no costing workbook found by name")
         if not po:
             row.flags.append("no offer found by name")
         for f, what in ((pc, "costing"), (po, "offer")):

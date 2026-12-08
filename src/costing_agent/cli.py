@@ -6,7 +6,7 @@ import csv
 import traceback
 from pathlib import Path
 
-from .offer_reader import read_offer
+from .offer_reader import convert_xls, read_offer
 from .parse_costing import parse_workbook
 from .reconcile import reconcile
 from .report import write_outputs
@@ -22,6 +22,14 @@ def _is_old_xls(path: Path) -> bool:
     try:
         with open(path, "rb") as fh:
             return fh.read(8) == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+    except OSError:
+        return False
+
+
+def _is_encrypted(path: Path) -> bool:
+    """A password-protected .xlsx is an OLE file holding an 'EncryptedPackage' stream."""
+    try:
+        return "EncryptedPackage".encode("utf-16-le") in path.read_bytes()[:200_000] and _is_old_xls(path)
     except OSError:
         return False
 
@@ -81,7 +89,12 @@ def parse_manifest(manifest_csv: Path, out: Path, only: set[str] | None = None) 
         costing = folder / r["primary_costing"]
         offer_path = folder / r["primary_offer"] if r["primary_offer"] else None
         try:
-            parsed = parse_workbook(costing)
+            src = costing
+            if _is_encrypted(costing):
+                raise ValueError("password-protected workbook: ask the owner for an unprotected copy")
+            if costing.suffix.lower() == ".xls" or _is_old_xls(costing):
+                src = convert_xls(costing)       # Excel 97 file (also when saved under an .xlsx name)
+            parsed = parse_workbook(src)
             parsed.inquiry_id = parsed.inquiry_id or r["inquiry_id"]
             offer, offer_err = None, ""
             if offer_path:
@@ -119,6 +132,51 @@ def parse_manifest(manifest_csv: Path, out: Path, only: set[str] | None = None) 
         w.writeheader()
         w.writerows(summary)
     return path
+
+
+def _draft_p1(a) -> None:
+    """Package 1 draft: enclosure items (type, size, qty, material) -> size-based costing."""
+    import json
+    from .draft_xlsx import write_enclosure_draft
+    from .enclosure import item_from_text, load_tabs, make_enclosure_draft
+    batch = a.batch if a.batch != Path("data/interim/packages/pkg8/batch") else Path("data/interim/packages/pkg1/batch")
+    texts: list[tuple[str, float | None]] = [(t, None) for t in a.item]
+    if a.from_offer:
+        f = next(iter(sorted((batch / a.inquiry).glob("*.json"))), None)
+        offer = json.loads(f.read_text(encoding="utf-8")).get("offer") or {} if f else {}
+        texts += [(ln.get("description") or "", ln.get("qty")) for ln in offer.get("items") or []]
+    items, skipped = [], []
+    if a.from_rfq:
+        import csv as _csv
+        from .enclosure import items_from_rfq_text, rfq_text_lines
+        from .generator import material_hint
+        man = batch.parent / "manifest"
+        with open(man / "manifest_inquiries.csv", encoding="utf-8-sig") as fh:
+            inq = next((r for r in _csv.DictReader(fh) if r["inquiry_id"] == a.inquiry), None)
+        if inq is None or not inq.get("local_path"):
+            raise SystemExit(f"{a.inquiry} is not in {man}")
+        with open(man / "manifest_files.csv", encoding="utf-8-sig") as fh:
+            paths = [Path(inq["local_path"]) / r["rel_path"] for r in _csv.DictReader(fh)
+                     if r["inquiry_id"] == a.inquiry and r["role"] == "customer_input" and r["ext"] in (".pdf", ".docx")]
+        lines = rfq_text_lines(paths)
+        fam = next((material_hint(x) for x in lines if material_hint(x)), None)
+        items += items_from_rfq_text(lines, family=fam)
+        print(f"{len(paths)} customer PDF/Word files, {len(lines)} text lines, {len(items)} enclosure sizes found")
+    if not texts and not items:
+        raise SystemExit("package 1 needs the enclosures: --item \"<type> <material> L x W x H - n Nos\" (repeat per "
+                         "type), --from-rfq (sizes in the customer's text), or --from-offer for a back-test")
+    for t, q in texts:
+        it = item_from_text(t, qty=q)
+        (items if it else skipped).append(it or t)
+    if not items:
+        raise SystemExit("no size (L x W x H) found in the items given")
+    # the inquiry's own costing (if any: a past job being re-drafted) never feeds its draft
+    d = make_enclosure_draft(a.inquiry, items, load_tabs(batch), exclude_job=a.inquiry)
+    d.flags += [f"no size in '{t[:80]}': not priced" for t in skipped]
+    path = write_enclosure_draft(d, a.out / f"{a.inquiry}_draft.xlsx")
+    print(f"{path}: {len(d.items)} enclosure types, draft total {d.final_total:,.2f}, {len(d.flags)} flags")
+    for it in d.items:
+        print(f"  {it.type} {it.family} {it.dims} x{it.qty:g}: {it.kg_unit} kg/unit, unit price {it.unit_price}")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -165,7 +223,17 @@ def main(argv: list[str] | None = None) -> None:
     p7.add_argument("--drawings", type=Path, default=Path("data/interim/rfq_drawings_pkg8_drawings.csv"))
     p7.add_argument("--customer")
     p7.add_argument("--out", type=Path, default=Path("outputs/drafts"))
+    p7.add_argument("--package", type=int, default=8, help="8 = BOM-based (default); 1 = size-based enclosures")
+    p7.add_argument("--item", action="append", default=[],
+                    help="package 1: one enclosure per --item, e.g. \"SS316L insulated panel 1500 x 800 x 1800 - 6 Nos\"")
+    p7.add_argument("--from-offer", action="store_true",
+                    help="package 1: take the items from the offer that was sent (back-test only)")
+    p7.add_argument("--from-rfq", action="store_true",
+                    help="package 1: read enclosure sizes from the customer's PDF/Word text (check the result)")
     a = ap.parse_args(argv)
+    if a.cmd == "draft" and a.package == 1:
+        _draft_p1(a)
+        return
     if a.cmd == "draft":
         import pandas as pd
         from .draft_xlsx import write_draft

@@ -1,0 +1,56 @@
+"""Per-package accuracy table: readable costing sheets, customer-need form, and draft vs offer sent.
+
+usage: python scripts/accuracy_table.py   (run from the repo root after the batch, rfq_types and back-tests)
+Reads data/interim/packages/layout_report.csv, rfq_types_inquiries.csv (if present),
+data/interim/backtest_pkg8_jobs.csv and backtest_pkg1_jobs/_items.csv.
+Writes data/interim/accuracy_by_package.csv and .md (git-ignored: business figures).
+"""
+from datetime import date
+from pathlib import Path
+
+import pandas as pd
+
+IN = Path("data/interim")
+lay = pd.read_csv(IN / "packages" / "layout_report.csv", dtype={"package": int}).set_index("package")
+rows = {p: {"package": p, "name": str(lay.loc[p, "name"]).strip(), "inquiries": int(lay.loc[p, "folders"]),
+            "readable_costing": int(lay.loc[p, "readable"])} for p in lay.index}
+for p in rows:
+    rows[p]["readable_pct"] = round(100 * rows[p]["readable_costing"] / rows[p]["inquiries"])
+    rows[p].update(generator="none yet", jobs_tested=0, median_gap_job_pct=None, within_20_job=None,
+                   items_tested=None, median_gap_item_pct=None, note="")
+
+types = IN / "packages" / "rfq_types_inquiries.csv"
+if types.is_file():
+    t = pd.read_csv(types, dtype=str)
+    t["package"] = t["package"].str[3:].astype(int)
+    for p, g in t.groupby("package"):
+        vc = g["best_form"].value_counts()
+        rows[p]["rfq_excel_bom"] = int(vc.get("excel_bom", 0))
+        rows[p]["rfq_text_pdf"] = int(vc.get("text_pdf", 0))
+        rows[p]["rfq_scanned_pdf"] = int(vc.get("scanned_pdf", 0))
+
+j8 = IN / "backtest_pkg8_jobs.csv"
+if j8.is_file():
+    j = pd.read_csv(j8, dtype={"inquiry_id": str})
+    o = j[(j["weight_cover_pct"] >= 90) & j["vs_offer_pct"].notna()]
+    g = o["vs_offer_pct"].abs()
+    rows[8].update(generator="BOM -> weight -> AED/kg of comparable jobs", jobs_tested=len(o),
+                   median_gap_job_pct=round(g.median(), 1), within_20_job=f"{(g <= 20).mean():.0%}",
+                   note="jobs with >=90 % of BOM lines weighed; drawing-only RFQs not testable yet")
+j1, i1 = IN / "backtest_pkg1_jobs.csv", IN / "backtest_pkg1_items.csv"
+if j1.is_file() and i1.is_file():
+    j, i = pd.read_csv(j1, dtype={"inquiry_id": str}), pd.read_csv(i1, dtype={"inquiry_id": str})
+    g = j["gap_pct"].dropna().abs()
+    ic = i.loc[i["clean"], "gap_pct"].dropna().abs() if "clean" in i.columns else i["gap_pct"].dropna().abs()
+    rows[1].update(generator="size (L x W x H) + wording -> nearest past tabs, price/m2 with build-up",
+                   jobs_tested=len(g), median_gap_job_pct=round(g.median(), 1),
+                   within_20_job=f"{(g <= 20).mean():.0%}", items_tested=len(ic),
+                   median_gap_item_pct=round(ic.median(), 1),
+                   note="input = offer item wording/size (customer's words); items = offer lines that match "
+                        "their own costing tab")
+T = pd.DataFrame(rows.values()).sort_values("inquiries", ascending=False)
+T["updated"] = date.today().isoformat()
+T.to_csv(IN / "accuracy_by_package.csv", index=False)
+(IN / "accuracy_by_package.md").write_text("# Accuracy per package (draft vs offer sent)\n\n" + T.to_markdown(index=False),
+                                          encoding="utf-8")
+print(T.drop(columns=["note", "updated"]).to_string(index=False))

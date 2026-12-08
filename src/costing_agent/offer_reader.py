@@ -60,27 +60,37 @@ def _find_soffice() -> str | None:
     return None
 
 
-def _convert_doc(path: Path) -> Path:
+def soffice_convert(path: Path, src_ext: str, out_ext: str, filt: str) -> Path:
+    """Convert one file with LibreOffice into a temp folder; returns the new file."""
     soffice = _find_soffice()
     if not soffice:
-        raise RuntimeError("LibreOffice is needed to read .doc files (or save the file as .docx)")
-    work = Path(tempfile.mkdtemp(prefix="costing_doc_"))
-    src = work / "offer.doc"                 # plain name: real names hold '..' and spaces
+        raise RuntimeError(f"LibreOffice is needed to read {src_ext} files (or save the file as {out_ext})")
+    work = Path(tempfile.mkdtemp(prefix="costing_conv_"))
+    src = work / f"file{src_ext}"            # plain name: real names hold '..' and spaces
     shutil.copyfile(path, src)
     # own, reused profile so a running LibreOffice cannot swallow the job; a brand-new profile
-    # only initialises on the first launch and converts nothing, hence one retry
+    # only initialises on the first launch and converts nothing, hence retries
     profile = (Path(tempfile.gettempdir()) / "costing_agent_lo_profile").as_uri()
     cmd = [soffice, f"-env:UserInstallation={profile}", "--headless", "--norestore", "--nologo",
-           "--convert-to", "docx:MS Word 2007 XML", "--outdir", str(work), str(src)]
-    out = work / "offer.docx"
-    for _ in range(2):
+           "--convert-to", f"{out_ext.lstrip('.')}:{filt}", "--outdir", str(work), str(src)]
+    out = work / f"file{out_ext}"
+    for _ in range(3):
         try:
             subprocess.run(cmd, capture_output=True, timeout=180)
         except subprocess.TimeoutExpired:
             raise RuntimeError(f"LibreOffice timed out converting {path.name}") from None
         if out.is_file():
             return out
-    raise RuntimeError(f"LibreOffice produced no .docx for {path.name}")
+    raise RuntimeError(f"LibreOffice produced no {out_ext} for {path.name}")
+
+
+def _convert_doc(path: Path) -> Path:
+    return soffice_convert(path, ".doc", ".docx", "MS Word 2007 XML")
+
+
+def convert_xls(path: Path) -> Path:
+    """Excel 97-2003 workbook (whatever its extension) -> .xlsx copy in a temp folder."""
+    return soffice_convert(path, ".xls", ".xlsx", "Calc MS Excel 2007 XML")
 
 
 def _read_docx(path: Path) -> tuple[str, list[list[list[str]]]]:

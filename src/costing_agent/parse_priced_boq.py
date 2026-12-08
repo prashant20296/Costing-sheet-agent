@@ -23,23 +23,42 @@ ROLES = [
 ]
 
 
-def _roles(row: Row) -> dict[str, int]:
+_CUR = r"(aed|usd|eur|euro|\$)"
+# extended (second attempt only, when ROLES find no header): trading offers and supplier lists name the
+# price columns by currency ('AED/mtr/pc. | AED/total', 'USD/UOM | AMOUNT', 'U.P | T.P', 'Unit Price in AED')
+ROLES_EXTENDED = [
+    ("amount", r"^total\b(?!\s*(qty|quantity|qy|req))|^amount|total\s*(price|amount|in\b)|"
+               + _CUR + r"\s*/?\s*total|^t\.?\s?p\.?$|^amt\b|^tc$|" + _CUR + r"\s*total"),
+    ("unit_price", r"unit\s*(price|rate|cost)|^rate\b|^u\.?\s?p\.?$|^per\s*(pc|piece|unit|mtr)|"
+                   + _CUR + r"\s*/\s*(mtr|m\b|pc|uom|unit|mt|ton|each)|^uc\b|price\s*per"),
+    ("qty", r"^qty|^quantity|^req\.?\s*qty|^total\s*(qty|quantity|qy)|^nos\.?$"),
+    ("uom", r"^unit\.?$|^uom$|^u\.?o\.?m|unit\s*of\s*measure|^measure$"),
+    ("description", r"description|decription|^items?$|^particulars|^descriptions?$"),
+    ("item_no", r"^(sr|sl|si|s)\.?\s*no|^item\s*no|^#$|^serial"),
+]
+
+
+def _roles(row: Row, extended: bool = False) -> dict[str, int]:
     out: dict[str, int] = {}
     for col, c in sorted(row.items()):
         if not c.is_text:
             continue
         t = re.sub(r"\s+", " ", c.text.lower()).strip()
-        for role, pat in ROLES:
+        for role, pat in (ROLES_EXTENDED if extended else ROLES):
             if role not in out and re.search(pat, t):
                 out[role] = col
                 break
+    if extended:          # 'Item | Description': the item column holds numbers, the description the words
+        desc = [col for col, c in sorted(row.items()) if c.is_text and re.search(r"descr|decri", c.text.lower())]
+        if desc:
+            out["description"] = desc[0]
     return out
 
 
-def parse_priced_boq_sheet(sheet: str, rows: list[Row]) -> Scenario:
+def parse_priced_boq_sheet(sheet: str, rows: list[Row], extended: bool = False) -> Scenario:
     sc = Scenario(sheet=sheet, layout="priced_boq")
     for i, row in enumerate(rows[:40]):
-        r = _roles(row)
+        r = _roles(row, extended)
         if {"description", "qty", "unit_price", "amount"} <= set(r):
             break
     else:

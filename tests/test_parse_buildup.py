@@ -86,3 +86,17 @@ def test_priced_boq_items_become_boq_lines():
     assert sc.boq[0].item_no == "1.1" and sc.boq[1].uom == "KG" and sc.total_weight_kg == 27085.25
     assert sc.final_total == 25300 + 402215.96
     assert parse_sheet("UG", _rows(spec)).layout == "priced_boq"
+
+
+def test_priced_list_with_currency_columns_only_as_second_attempt():
+    from costing_agent.parse_priced_boq import parse_priced_boq_sheet
+    spec = {1: {"A": "S No.", "B": "Item", "C": "Description", "D": "Qty", "E": "Unit",
+                "F": "AED/mtr/pc.", "G": "AED/total", "H": "availability"},
+            2: {"A": 1, "B": 10, "C": "CuNi pipe 2 in", "D": 12, "E": "m", "F": 150, "G": 1800},
+            3: {"A": 2, "B": 20, "C": "CuNi elbow 2 in", "D": 4, "E": "pc", "F": 95.5, "G": 382},
+            4: {"C": "Total", "G": 2182}}
+    assert parse_priced_boq_sheet("Offer", _rows(spec)).boq == []          # original names: not a header
+    sc = parse_priced_boq_sheet("Offer", _rows(spec), extended=True)
+    assert [b.description for b in sc.boq] == ["CuNi pipe 2 in", "CuNi elbow 2 in"]
+    assert sc.final_total == 2182 and sc.boq[1].unit_price == 95.5
+    assert parse_sheet("Offer", _rows(spec)).layout == "priced_boq"

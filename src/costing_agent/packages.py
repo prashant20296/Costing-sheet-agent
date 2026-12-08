@@ -131,9 +131,10 @@ def run_all(config: Path, out: Path, only: set[str] | None = None, parse: bool =
                "inventory_not_local": sum(r.source != "local" for r in mrows)}
         print(f"P{p.number}: {row['folders']} folders, {row['parse_ready']} parse-ready, "
               f"{row['inventory_not_local']} in inventory but not on disk")
+        bdir = out / p.slug / "batch"
         if parse and row["parse_ready"]:
-            bdir = out / p.slug / "batch"
             parse_manifest(pi, bdir)
+        if (bdir / "batch_summary.csv").is_file():      # --no-parse: report the last parse of this package
             row.update(layout_stats(bdir))
         rows.append(row)
     return write_layout_report(rows, out)
