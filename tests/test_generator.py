@@ -1,0 +1,85 @@
+import pandas as pd
+import pytest
+from openpyxl import load_workbook
+
+from costing_agent.draft_xlsx import write_draft
+from costing_agent.generator import (History, JobProfile, Rate, build_costs_from_jobs, build_items,
+                                     comparable_jobs, make_draft, material_hint, rfq_finish, rfq_material)
+from costing_agent.rules import DEFAULTS
+
+COLS = ["part_no", "description", "material", "qty", "thickness_mm", "length_mm", "width_mm",
+        "unit_weight_kg", "kind", "source"]
+
+
+def _need(rows):
+    return pd.DataFrame([dict(zip(COLS, r)) for r in rows])
+
+
+LIB = pd.DataFrame([{"part_no": "58000001", "material": "S275JR", "best_thick_mm": "20", "blank_size": "0.46 x 0.33",
+                     "size_source": "order BOM + allowance", "thick_source": "order BOM", "flag": None,
+                     "inquiries": "13369 | 13685", "bom_orders": "2250"}])
+
+
+def test_items_library_bom_size_and_unknown():
+    need = _need([
+        ("58000001", "Anchor plate", None, 4, None, None, None, None, "plate", "BOM.xlsx"),
+        (None, "Base plate", "S275JR", 2, 10, 300, 200, None, "plate", "BOM.xlsx"),
+        (None, "M20 bolt", None, 8, None, None, None, None, "fastener", "BOM.xlsx"),
+    ])
+    a, b, c = build_items(need, LIB, DEFAULTS)
+    assert a.unit_kg == pytest.approx(0.46 * 0.33 * 20 * 7.85, rel=1e-3) and a.source.startswith("part library")
+    assert b.blank == pytest.approx((0.31, 0.23)) and b.source.startswith("customer BOM")   # + 10 / 30 mm
+    assert c.unit_kg is None and "fastener" in c.flags[0]
+
+
+def test_part_seen_only_in_the_left_out_job_is_unknown():
+    lib = LIB.assign(inquiries="13369", bom_orders="")
+    need = _need([("58000001", "Anchor plate", None, 4, None, None, None, None, "plate", "x.xlsx")])
+    assert build_items(need, lib, DEFAULTS, exclude_job="13369")[0].unit_kg is None
+
+
+def test_material_precedence_and_ambiguous_ss():
+    assert material_hint("Shim plate (6mm), SS AiSi 316") == "stainless"
+    assert material_hint("Allu. Solar support") == "aluminium" and material_hint("Anchor plate") is None
+    assert rfq_material(_need([(None, "x", None, 1, None, None, None, None, None, "24060 - SS_BOM_47.xlsx")])) is None
+    need = _need([("58000001", "Anchor plate", None, 4, None, None, None, None, "plate", "Stainless BOM.xlsx")])
+    item = build_items(need, LIB, DEFAULTS, default_family=rfq_material(need))[0]
+    assert item.family == "stainless" and any("RFQ says stainless" in f for f in item.flags)
+
+
+def _profiles():
+    mk = lambda j, cust, parts, pk, m: JobProfile(j, cust, 1000, pk, m, None, 10.0, set(parts))
+    return {"A": mk("A", "TSS4U", ["58000001"], {"fabrication_labour": 3.0, "galvanizing": 2.0}, 10.0),
+            "B": mk("B", "TSS4U", ["58000001"], {"fabrication_labour": 5.0}, 20.0),
+            "C": mk("C", "Other", [], {"fabrication_labour": 9.0, "painting": 4.0}, 5.0)}
+
+
+def test_comparable_jobs_and_costs_per_kg():
+    need = _need([("58000001", "Anchor plate", None, 4, None, None, None, None, "plate", "x")])
+    jobs, why = comparable_jobs(_profiles(), need, "TSS4U", exclude="A")
+    assert jobs == ["B"] and "part numbers" in why
+    h = History(material_kg={"steel": Rate(3.0, 10, 2.0, 4.0, 3)})
+    items = build_items(need, LIB, DEFAULTS)
+    costs = build_costs_from_jobs(items, h, _profiles(), ["A", "B"], why, finish={"painting": "'painted'"})
+    by = {c.category: c for c in costs}
+    kg = items[0].total_kg
+    assert by["material"].amount == pytest.approx(kg * 3.0, rel=1e-3)
+    assert by["fabrication_labour"].rate == 4.0 and by["galvanizing"].rate == 1.0   # B had none -> 0 in median
+    assert by["painting"].rate == 4.0 and by["painting"].flags                    # RFQ asks, flagged
+    assert by["margin"].rate == 15.0
+
+
+def test_rfq_finish_words():
+    assert set(rfq_finish(["galvanising | hdg | painted"])) == {"galvanizing", "painting"}
+    assert rfq_finish(["Anchor plate"]) == {}
+
+
+def test_draft_workbook_has_formulas(tmp_path):
+    need = _need([("58000001", "Anchor plate", None, 4, None, None, None, None, "plate", "x"),
+                  (None, "M20 bolt", None, 8, None, None, None, None, "fastener", "x")])
+    h = History(material_kg={"steel": Rate(3.0, 10, 2.0, 4.0, 3)})
+    d = make_draft("99999", need, LIB, h, profiles=_profiles(), customer="TSS4U")
+    ws = load_workbook(write_draft(d, tmp_path / "d.xlsx"))["Draft costing"]
+    formulas = [c.value for row in ws.iter_rows() for c in row if isinstance(c.value, str) and c.value.startswith("=")]
+    assert any(f.startswith("=SUMIF(") for f in formulas) and any("C" in f and "*D" in f for f in formulas)
+    assert "DRAFT" in ws["A1"].value and d.flags

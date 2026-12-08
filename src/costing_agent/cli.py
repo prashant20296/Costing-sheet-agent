@@ -157,7 +157,30 @@ def main(argv: list[str] | None = None) -> None:
     p6.add_argument("--plan-csv", type=Path, help="pull: write the file list here")
     p6.add_argument("--max-mb", type=float, default=50, help="pull: skip files larger than this")
     p6.add_argument("--reuse-list", action="store_true", help="pull: reuse the file list saved by the last run")
+    p7 = sub.add_parser("draft", help="draft costing sheet for one inquiry from its customer need lines")
+    p7.add_argument("inquiry")
+    p7.add_argument("--need", type=Path, default=Path("data/interim/rfq_need_pkg8_need.csv"))
+    p7.add_argument("--batch", type=Path, default=Path("data/interim/packages/pkg8/batch"))
+    p7.add_argument("--library", type=Path, default=Path("data/interim/part_library_pkg8.csv"))
+    p7.add_argument("--drawings", type=Path, default=Path("data/interim/rfq_drawings_pkg8_drawings.csv"))
+    p7.add_argument("--customer")
+    p7.add_argument("--out", type=Path, default=Path("outputs/drafts"))
     a = ap.parse_args(argv)
+    if a.cmd == "draft":
+        import pandas as pd
+        from .draft_xlsx import write_draft
+        from .generator import load_history, load_job_profiles, make_draft
+        need = pd.read_csv(a.need, dtype={"part_no": str, "inquiry_id": str})
+        need = need[need["inquiry_id"] == a.inquiry]
+        if need.empty:
+            raise SystemExit(f"no customer need lines for {a.inquiry} in {a.need}")
+        drw = pd.read_csv(a.drawings, dtype={"inquiry_id": str}) if a.drawings.is_file() else None
+        texts = list(drw.loc[drw["inquiry_id"] == a.inquiry, "finishes"].dropna()) if drw is not None else []
+        d = make_draft(a.inquiry, need, pd.read_csv(a.library, dtype={"part_no": str}), load_history(a.batch),
+                       profiles=load_job_profiles(a.batch), customer=a.customer, rfq_texts=texts)
+        path = write_draft(d, a.out / f"{a.inquiry}_draft.xlsx")
+        print(f"{path}: {len(d.items)} lines, {d.total_kg:,.0f} kg, draft total {d.final_total:,.2f}, {len(d.flags)} flags")
+        return
     if a.cmd == "batch":
         from .packages import run_all
         print(*run_all(a.config, a.out, set(a.only) if a.only else None, not a.no_parse), sep=chr(10))

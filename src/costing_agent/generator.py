@@ -1,0 +1,405 @@
+"""Draft costing sheet from a customer need (v0, package 8 structural / supports / solar).
+
+    customer need lines (RFQ BOM)  ->  items: thickness, blank size, kg   (part library / BOM + allowance)
+                                    ->  cost build-up from past rates     (median of past package jobs)
+                                    ->  draft workbook for the estimator  (every number says where it came from)
+
+The draft never goes to a customer: an estimator reviews it. Anything the tool cannot support with data is
+left blank and flagged, never guessed silently.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from statistics import median
+
+import pandas as pd
+
+from .rules import blank_from_net, fmt_size, load_rules, parse_size
+
+DENSITY = {"steel": 7.85, "stainless": 7.95, "aluminium": 2.70}     # kg per m2 per mm thickness
+
+
+def material_hint(text) -> str | None:
+    """Material family named in a text, or None when the text does not say."""
+    t = str(text or "").lower()
+    if re.search(r"\bss\b|ss\s?3|stainless|aisi|\b316|\b304", t):
+        return "stainless"
+    if re.search(r"\balu|allu|aluminium|aluminum|\b50\d\d\b|\b60\d\d\b", t):
+        return "aluminium"
+    if re.search(r"\bs2[37]5|\bs355|\ba36\b|1\.00\d\d|carbon\s*steel|\bms\b|mild\s*steel|\bcs\b", t):
+        return "steel"
+    return None
+
+
+def material_family(text) -> str:
+    return material_hint(text) or "steel"
+
+
+def rfq_material(need: pd.DataFrame) -> str | None:
+    """The RFQ's overall material, from its BOM file names ('24060 - SS_BOM_47 systems.xlsx')."""
+    files = need["source"].dropna() if "source" in need.columns else []
+    # a bare 'SS' in a file name is ambiguous ('SS_BOM' = solar structure in 13730): drop it here
+    hints = {material_hint(re.sub(r"\bss\b", " ", re.sub(r"[_\-]", " ", str(f)), flags=re.I)) for f in files}
+    hints.discard(None)
+    return hints.pop() if len(hints) == 1 else None
+
+
+# ----------------------------------------------------------------------------- history (rates)
+@dataclass
+class Rate:
+    value: float
+    n: int
+    low: float
+    high: float
+    jobs: int
+
+    def source(self, what: str) -> str:
+        return f"median {what} of {self.n} past lines from {self.jobs} jobs (range {self.low:g}-{self.high:g})"
+
+
+def _rate(values: pd.Series, jobs: pd.Series) -> Rate | None:
+    v = values.dropna()
+    if v.empty:
+        return None
+    return Rate(round(float(median(v)), 4), len(v), round(float(v.min()), 4), round(float(v.max()), 4),
+                int(jobs[v.index].nunique()))
+
+
+@dataclass
+class History:
+    rates: dict = field(default_factory=dict)            # (category, basis) -> Rate
+    material_kg: dict = field(default_factory=dict)      # material family -> Rate (AED per kg)
+
+
+def load_history(batch_dir: Path, exclude: set[str] | None = None) -> History:
+    """Rates from the parsed past costing sheets of one package (one job can be left out: back-test)."""
+    exclude = exclude or set()
+    snaps = [pd.read_csv(f).assign(job=f.parent.name) for f in Path(batch_dir).glob("*/*_rate_snapshot.csv")
+             if f.parent.name not in exclude]
+    h = History()
+    if snaps:
+        r = pd.concat(snaps, ignore_index=True)
+        r = r[~((r["basis"] == "pct") & ((r["value"] <= 0) | (r["value"] > 60)))]   # mis-read percentages
+        r = r[r["value"] > 0]
+        for (cat, basis), g in r.groupby(["category", "basis"]):
+            rate = _rate(g["value"], g["job"])
+            if rate:
+                h.rates[(cat, basis)] = rate
+    boqs = [pd.read_csv(f, dtype={"part_no": str}).assign(job=f.parent.name)
+            for f in Path(batch_dir).glob("*/*_boq_lines.csv") if f.parent.name not in exclude]
+    if boqs:
+        b = pd.concat(boqs, ignore_index=True)
+        b = b[(b["total_weight_kg"] > 0) & (b["amount"] > 0)]
+        b = b.assign(rkg=b["amount"] / b["total_weight_kg"], fam=b["material"].map(material_family))
+        b = b[(b["rkg"] > 0.5) & (b["rkg"] < 100)]          # whole-assembly prices per 'kg' are not rates
+        for fam, g in b.groupby("fam"):
+            rate = _rate(g["rkg"], g["job"])
+            if rate:
+                h.material_kg[fam] = rate
+    return h
+
+
+# ----------------------------------------------------------------------------- items
+@dataclass
+class Item:
+    line: int
+    part_no: str | None
+    description: str | None
+    material: str | None
+    family: str
+    qty: float | None
+    thickness_mm: float | None = None
+    blank: tuple | None = None               # (L, W) in m, long side first
+    unit_kg: float | None = None
+    source: str = ""
+    flags: list = field(default_factory=list)
+
+    @property
+    def total_kg(self) -> float | None:
+        return self.unit_kg * self.qty if self.unit_kg is not None and self.qty else None
+
+
+def _num(v):
+    try:
+        f = float(v)
+        return None if f != f else f
+    except (TypeError, ValueError):
+        return None
+
+
+def build_items(need: pd.DataFrame, library: pd.DataFrame, rules: dict,
+                exclude_job: str | None = None, default_family: str | None = None) -> list[Item]:
+    """Material per line: BOM material > material named in the description > the RFQ's overall
+    material > the part library (the same part number can be ordered in steel or stainless)."""
+    lib = library.set_index("part_no") if "part_no" in library.columns else library
+    items = []
+    for k, r in enumerate(need.itertuples(index=False), 1):
+        part = str(r.part_no) if isinstance(r.part_no, str) and r.part_no.strip() else None
+        given = material_hint(r.material) or material_hint(r.description) or default_family
+        it = Item(line=k, part_no=part, description=r.description, material=r.material,
+                  family=given or "steel", qty=_num(r.qty))
+        if it.qty is None:
+            it.flags.append("no quantity in the customer BOM")
+        row = lib.loc[part] if part and part in lib.index else None
+        if row is not None and exclude_job:   # back-test: a part seen only in the job itself is unknown
+            jobs = set(str(row.get("inquiries", "")).split(" | ")) | set(str(row.get("bom_orders", "")).split())
+            if not (jobs - {exclude_job, "nan", ""}):
+                row = None
+        bom_t, bom_l, bom_w = _num(r.thickness_mm), _num(r.length_mm), _num(r.width_mm)
+        if row is not None and _num(row.get("best_thick_mm")) and parse_size(row.get("blank_size")):
+            it.thickness_mm = bom_t or _num(row["best_thick_mm"])
+            it.blank = parse_size(row["blank_size"])
+            it.material = it.material or row.get("material")
+            it.family = given or material_family(it.material)
+            if given and material_hint(row.get("material")) not in (None, given):
+                it.flags.append(f"RFQ says {given}, past jobs used {row.get('material')}: priced as {given}")
+            it.unit_kg = round(it.blank[0] * it.blank[1] * it.thickness_mm * DENSITY[it.family], 3)
+            it.source = (f"part library ({row.get('size_source')}, thickness from {row.get('thick_source')})"
+                         + (" ; thickness from customer BOM" if bom_t else ""))
+            if isinstance(row.get("flag"), str) and row["flag"]:
+                it.flags.append(row["flag"][:120])
+        elif bom_t and bom_l and bom_w:
+            net = (max(bom_l, bom_w) / 1000, min(bom_l, bom_w) / 1000)
+            it.thickness_mm, it.blank = bom_t, blank_from_net(net, rules)
+            it.unit_kg = round(it.blank[0] * it.blank[1] * bom_t * DENSITY[it.family], 3)
+            it.source = "customer BOM size + cutting allowance rule"
+        elif _num(r.unit_weight_kg):
+            it.unit_kg = _num(r.unit_weight_kg)
+            it.thickness_mm = bom_t
+            it.source = "unit weight given in customer BOM"
+        else:
+            it.thickness_mm = bom_t
+            kind = str(r.kind or "")
+            it.flags.append("bought-out / fastener: price separately" if kind == "fastener"
+                            else "size or weight unknown: estimator to fill")
+            it.source = "-"
+        items.append(it)
+    return items
+
+
+# ----------------------------------------------------------------------------- cost build-up
+@dataclass
+class CostItem:
+    label: str
+    category: str
+    basis: str
+    qty: float | None
+    rate: float | None
+    amount: float | None
+    source: str
+    flags: list = field(default_factory=list)
+
+
+def build_costs(items: list[Item], h: History, finish: str = "HDG") -> list[CostItem]:
+    kg_by_fam: dict[str, float] = {}
+    for it in items:
+        if it.total_kg:
+            kg_by_fam[it.family] = kg_by_fam.get(it.family, 0) + it.total_kg
+    total_kg = sum(kg_by_fam.values())
+    out: list[CostItem] = []
+    for fam, kg in sorted(kg_by_fam.items()):
+        r = h.material_kg.get(fam)
+        out.append(CostItem(f"Materials ({fam})", "material", "per_kg", round(kg, 2), r.value if r else None,
+                            round(kg * r.value, 2) if r else None,
+                            r.source("AED/kg for " + fam) if r else "no past rate: estimator",
+                            [] if r else [f"no past {fam} rate"]))
+    material = sum(c.amount or 0 for c in out)
+
+    def per_kg(label, cat, flags=()):
+        r = h.rates.get((cat, "per_kg"))
+        out.append(CostItem(label, cat, "per_kg", round(total_kg, 2), r.value if r else None,
+                            round(total_kg * r.value, 2) if r else None,
+                            r.source("AED/kg") if r else "no past rate: estimator", list(flags)))
+
+    def pct_of(label, cat, base, base_name):
+        r = h.rates.get((cat, "pct"))
+        out.append(CostItem(label, cat, "pct", round(base, 2), r.value if r else None,
+                            round(base * r.value / 100, 2) if r else None,
+                            (r.source("%") + f" of {base_name}") if r else "no past rate: estimator"))
+
+    pct_of("Welding consumables", "consumables", material, "materials")
+    per_kg("Fabrication", "fabrication_labour")
+    if finish.upper() == "HDG":
+        per_kg("Hot-dip galvanizing", "galvanizing", ["finish assumed HDG: check RFQ / drawing notes"])
+    per_kg("NDT", "ndt")
+    per_kg("Handling & packing", "handling_packing")
+    per_kg("Transportation", "transport")
+    direct = sum(c.amount or 0 for c in out)
+    pct_of("Contingency", "contingency", direct, "direct cost")
+    pct_of("Margin", "margin", direct + (out[-1].amount or 0), "cost incl. contingency")
+    return out
+
+
+@dataclass
+class Draft:
+    inquiry_id: str
+    items: list
+    costs: list
+    total_kg: float
+    final_total: float
+    flags: list
+
+
+def make_draft(inquiry_id: str, need: pd.DataFrame, library: pd.DataFrame, history: History,
+               rules: dict | None = None, exclude_job: str | None = None, finish: str = "HDG",
+               profiles: dict | None = None, customer: str | None = None,
+               rfq_texts: list | None = None) -> Draft:
+    """With past job profiles, costs follow the most comparable jobs; without, package-wide medians."""
+    rules = rules or load_rules()
+    default_family = rfq_material(need)
+    items = build_items(need, library, rules, exclude_job, default_family)
+    if profiles:
+        jobs, why = comparable_jobs(profiles, need, customer, exclude_job)
+        texts = list(rfq_texts or []) + list(need["description"].dropna()) +             (list(need["material"].dropna()) if "material" in need.columns else [])
+        costs = build_costs_from_jobs(items, history, profiles, jobs, why, rfq_finish(texts))
+    else:
+        costs = build_costs(items, history, finish)
+    flags = [f"line {i.line} {i.part_no or i.description}: {f}" for i in items for f in i.flags]
+    flags += [f"{c.label}: {f}" for c in costs for f in c.flags]
+    unknown = sum(1 for i in items if i.unit_kg is None)
+    if unknown:
+        flags.insert(0, f"{unknown} of {len(items)} lines have no weight: totals are incomplete")
+    if default_family:
+        flags.append(f"lines without a material priced as {default_family} (from the RFQ file names): check")
+    if profiles:
+        flags.append(f"cost profile from comparable jobs: {', '.join(jobs[:8])} ({why})")
+    return Draft(inquiry_id, items, costs, round(sum(i.total_kg or 0 for i in items), 2),
+                 round(sum(c.amount or 0 for c in costs), 2), flags)
+
+
+# ----------------------------------------------------------------------------- comparable past jobs
+@dataclass
+class JobProfile:
+    """One past job, costs turned into AED per kg of its steel, so jobs of any size compare."""
+    job: str
+    customer: str
+    kg: float
+    per_kg: dict                 # category -> AED per kg (material and margin excluded)
+    margin_pct: float | None
+    contingency_pct: float | None
+    final_per_kg: float
+    parts: set
+
+
+def _one(folder: Path, pattern: str) -> Path | None:
+    files = sorted(folder.glob(pattern))      # files carry the id written in the workbook, not the folder's
+    return files[0] if files else None
+
+
+def load_job_profiles(batch_dir: Path) -> dict[str, JobProfile]:
+    batch_dir = Path(batch_dir)
+    s = pd.read_csv(batch_dir / "batch_summary.csv", dtype={"inquiry_id": str})
+    out = {}
+    for r in s.itertuples(index=False):
+        if r.status != "ok" or not (r.weight_kg and r.weight_kg > 0 and r.final_total and r.final_total > 0):
+            continue
+        fpk = r.final_total / r.weight_kg
+        if not 2 <= fpk <= 80:                          # weight or total mis-read: not a usable profile
+            continue
+        cl_f, boq_f = _one(batch_dir / r.inquiry_id, "*_cost_lines.csv"), _one(batch_dir / r.inquiry_id, "*_boq_lines.csv")
+        if cl_f is None:
+            continue
+        cl = pd.read_csv(cl_f)
+        cl = cl[cl["sheet"] == r.best_tab]
+        if cl.empty:
+            continue
+        per_kg = (cl[~cl["category"].isin(["material", "margin", "contingency"])]
+                  .groupby("category")["amount"].sum() / r.weight_kg).round(4).to_dict()
+        cost = cl[~cl["category"].isin(["margin"])]["amount"].sum()
+        direct = cl[~cl["category"].isin(["margin", "contingency"])]["amount"].sum()
+        marg = cl[cl["category"] == "margin"]["amount"].sum()
+        cont = cl[cl["category"] == "contingency"]["amount"].sum()
+        parts = set()
+        if boq_f is not None:
+            b = pd.read_csv(boq_f, dtype={"part_no": str})
+            parts = set(b["part_no"].dropna().str.replace(r"[_-]\d{1,2}$", "", regex=True))
+        out[r.inquiry_id] = JobProfile(
+            r.inquiry_id, str(r.customer or ""), r.weight_kg, per_kg,
+            round(100 * marg / cost, 2) if cost > 0 and marg > 0 else None,
+            round(100 * cont / direct, 2) if direct > 0 and cont > 0 else None, round(fpk, 3), parts)
+    return out
+
+
+def comparable_jobs(profiles: dict, need: pd.DataFrame, customer: str | None, exclude: str | None,
+                    k: int = 5) -> tuple[list, str]:
+    """Most similar past jobs: shared part numbers, then same customer, then the whole package."""
+    pool = {j: p for j, p in profiles.items() if j != exclude}
+    want = set(need["part_no"].dropna().astype(str).str.replace(r"[_-]\d{1,2}$", "", regex=True))
+    if want:
+        shared = sorted(((len(want & p.parts) / len(want), j) for j, p in pool.items() if want & p.parts), reverse=True)
+        if shared and shared[0][0] >= 0.2:
+            return [j for _, j in shared[:k]], "share part numbers with this RFQ"
+    if customer:
+        same = [j for j, p in pool.items() if p.customer.strip().lower() == customer.strip().lower()]
+        if same:
+            return same[-k:], f"same customer ({customer})"
+    return list(pool), "all past jobs of the package"
+
+
+FINISH_WORDS = {"galvanizing": r"galvani[sz]|\bhdg\b|hot[- ]?dip",
+                "painting": r"paint|coating\s*system|powder\s*coat|epoxy|polyurethane"}
+
+
+def rfq_finish(texts) -> dict[str, str]:
+    """Finish work the RFQ mentions -> evidence ('painting': 'drawing notes: painted')."""
+    out = {}
+    for t in texts:
+        for cat, pat in FINISH_WORDS.items():
+            m = re.search(pat, str(t or ""), re.I)
+            if m and cat not in out:
+                out[cat] = f"'{str(t)[:60]}'"
+    return out
+
+
+def build_costs_from_jobs(items: list, h: History, profiles: dict, jobs: list, why: str,
+                          finish: dict | None = None) -> list:
+    """Material from the family rate; every other category as the median AED/kg of the comparable jobs
+    (a job without that category counts as 0, so scope follows what similar jobs had)."""
+    kg_by_fam: dict[str, float] = {}
+    for it in items:
+        if it.total_kg:
+            kg_by_fam[it.family] = kg_by_fam.get(it.family, 0) + it.total_kg
+    total_kg = sum(kg_by_fam.values())
+    out: list[CostItem] = []
+    for fam, kg in sorted(kg_by_fam.items()):
+        r = h.material_kg.get(fam)
+        out.append(CostItem(f"Materials ({fam})", "material", "per_kg", round(kg, 2), r.value if r else None,
+                            round(kg * r.value, 2) if r else None,
+                            r.source("AED/kg for " + fam) if r else "no past rate: estimator",
+                            [] if r else [f"no past {fam} rate"]))
+    ps = [profiles[j] for j in jobs]
+    cats = sorted({c for p in ps for c in p.per_kg})
+    names = ", ".join(jobs[:5]) + (" ..." if len(jobs) > 5 else "")
+    for cat in cats:
+        vals = [p.per_kg.get(cat, 0.0) for p in ps]
+        m = round(float(median(vals)), 4)
+        if m <= 0:
+            continue
+        used = sum(v > 0 for v in vals)
+        out.append(CostItem(cat.replace("_", " ").capitalize(), cat, "per_kg", round(total_kg, 2), m,
+                            round(total_kg * m, 2),
+                            f"median AED/kg of {len(ps)} comparable jobs ({why}: {names}); used in {used} of them"))
+    # finish work the RFQ asks for but the comparable jobs did not have: add it, flagged
+    have = {c.category for c in out}
+    for cat, evidence in (finish or {}).items():
+        if cat in have:
+            continue
+        done = [p.per_kg[cat] for p in profiles.values() if p.per_kg.get(cat, 0) > 0]
+        if not done:
+            continue
+        m = round(float(median(done)), 4)
+        out.append(CostItem(cat.capitalize() + " (RFQ mentions it)", cat, "per_kg", round(total_kg, 2), m,
+                            round(total_kg * m, 2), f"median AED/kg of {len(done)} past jobs that had {cat}",
+                            [f"RFQ mentions {cat} ({evidence}) but the comparable jobs had none: keep or remove"]))
+    direct = sum(c.amount or 0 for c in out)
+    for cat, attr in (("contingency", "contingency_pct"), ("margin", "margin_pct")):
+        vals = [getattr(p, attr) for p in ps if getattr(p, attr) is not None]
+        if not vals:
+            continue
+        pct = round(float(median(vals)), 2)
+        base = direct if cat == "contingency" else sum(c.amount or 0 for c in out)
+        out.append(CostItem(cat.capitalize(), cat, "pct", round(base, 2), pct, round(base * pct / 100, 2),
+                            f"median % of {len(vals)} comparable jobs ({names})"))
+    return out
