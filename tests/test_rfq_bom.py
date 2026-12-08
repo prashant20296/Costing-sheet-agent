@@ -119,3 +119,13 @@ def test_total_quantity_column_wins_over_system_columns(tmp_path):
                        ["1.1", "Anchor plate (16 mm)", "57000001", 4, 720, 16, 736]])
     (l,) = read_bom(p)
     assert l.qty == 736 and "total col" in l.sources
+
+
+def test_weight_column_is_line_total_when_plates_say_so(tmp_path):
+    p = _wb(tmp_path, [["ITEM", "QTY", "UOM", "SIZE", "DESCRIPTON", "APPROX. WT"],
+                       ["005", 4, "No", "75mm x 200mm x 10mm", "PLATE CS 10mm THK", 4.71],     # 4 x 1.18
+                       ["007", 2, "No", "250mm x 250mm x 10mm", "COUNTER PLATE", 9.81],      # 2 x 4.91
+                       ["041", 3.55, "m", "2 in.", "LINE PIPE SCHEDULE 40", 19.52]])         # 3.55 x 5.5
+    a, b, pipe = read_bom(p)
+    assert a.unit_weight_kg == pytest.approx(1.1775, abs=0.001) and a.total_weight_kg == 4.71
+    assert pipe.unit_weight_kg == pytest.approx(5.5, abs=0.01)

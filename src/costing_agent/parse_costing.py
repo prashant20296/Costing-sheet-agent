@@ -366,7 +366,7 @@ def _find_matrix_header(rows: list[Row]) -> tuple[int, int, dict[int, str], int 
         if not size:
             continue
         comps = {c.col: c.text for c in row.values() if c.is_text and c.col > size.col and c.text.lower() != "m2"
-                 and not re.search(r"total", c.text.lower())}   # 'Total Weight' column is not a component
+                 and not re.search(r"\btotal\b", c.text.lower())}   # 'Total Weight' column is not a component
         area = next((c.col for c in row.values() if c.is_text and c.text.lower() in ("m2", "m\u00b2")), None)
         if len(comps) >= 2:
             return i, size.col, comps, area

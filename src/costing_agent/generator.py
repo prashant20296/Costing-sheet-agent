@@ -172,8 +172,11 @@ def build_items(need: pd.DataFrame, library: pd.DataFrame, rules: dict,
         given = material_hint(r.material) or material_hint(r.description) or default_family
         sets = _num(getattr(r, "sets", None))
         it = Item(line=k, part_no=part, description=r.description, material=r.material,
-                  family=given or "steel", qty=_num(r.qty) * sets if _num(r.qty) and sets else _num(r.qty))
-        if sets and _num(r.qty):
+                  family=given or "steel",
+                  qty=_num(r.qty) * sets if _num(r.qty) is not None and sets is not None else _num(r.qty))
+        if sets == 0:
+            it.flags.append(f"{getattr(r, 'block', None)}: 0 ordered in the BOM")
+        elif sets and _num(r.qty):
             it.flags.append(f"qty = {_num(r.qty):g} per {getattr(r, 'block', None) or 'set'} x {sets:g}")
         if it.qty is None:
             it.flags.append("no quantity in the customer BOM")

@@ -49,7 +49,7 @@ _N = r"(\d+(?:[.,]\d+)?)"
 _X = r"\s*(?:mm)?\s*[x×*X]\s*"
 SECTIONS = [  # (kind, regex) - the size text after the keyword is kept as written
     ("fastener", r"\bbolt|\bnut\b|washer|anchor\s*bolt|\bstud\b"),   # before 'flat': 'flat washer'
-    ("beam", r"\b(UB|UC|IPE|HEA|HEB|HEM|W|ISMB|NPB)\s*-?\s*\d"),
+    ("beam", r"\b(UB|UC|IPE|HEA|HEB|HEM|ISMB|NPB)\s*-?\s*\d|\bW\s*\d+\s*[xX×]\s*\d"),   # W8x31, not 'W 50mm'
     ("channel", r"\b(UPN|PFC|UPE|ISMC|CHANNEL|C)\s*-?\s*\d|\bC\s*channel|\bchannel\b"),
     ("hollow", r"\b(SHS|RHS|CHS|HSS|PIPE|TUBE)\b"),
     ("angle", r"\b(L|ANGLE|EA|UA)\s*-?\s*\d|\bangle\b"),
@@ -209,6 +209,22 @@ def sheet_specs(rows: list[tuple]) -> dict[str, str]:
     return out
 
 
+def _row_header(row: tuple) -> dict[int, str] | None:
+    """Columns of a header row ({col: field}), side table to the right dropped; None if not a header."""
+    h = find_header([row], max_scan=1)
+    if not h:
+        return None
+    cols = h[2]
+    seen, side = set(), None
+    for c in sorted(cols):                 # a second ITEM / description / size column starts a side table
+        f = cols[c]
+        if f in ("item", "description", "profile", "part_no") and f in seen:
+            side = c
+            break
+        seen.add(f)
+    return {c: f for c, f in cols.items() if side is None or c < side}
+
+
 def block_counts(rows: list[tuple]) -> dict[int, tuple[str, float]]:
     """{row index: (block tag, count)} for blocks headed 'TYPICAL NO | Qty' / 'Tag No | Qty' + 'I-016 | 343'.
     The count applies to the rows after the tag row, until the next block."""
@@ -219,8 +235,18 @@ def block_counts(rows: list[tuple]) -> dict[int, tuple[str, float]]:
             nxt = rows[i + 1]
             tag = next((_txt(v) for v in nxt if _txt(v) and _num(v) is None), None)
             cnt = next((_num(v) for v in nxt if _num(v) is not None), None)
-            if tag and cnt:
+            if tag and cnt is not None:          # a count of 0 means: this support type is not ordered
                 marks.append((i + 1, tag, cnt))
+    # 'I-111 | 6' right above a header row, without a 'TYPICAL NO | Qty' line
+    known = {m[0] for m in marks}
+    for i, row in enumerate(rows[:-1]):
+        if i in known or _row_header(rows[i + 1]) is None or _row_header(row) is not None:
+            continue
+        texts = [_txt(v) for v in row if _txt(v) and _num(v) is None]
+        cnt = next((_num(v) for v in row if _num(v) is not None), None)
+        if texts and cnt is not None and re.match(r"^[A-Z]{1,4}-?\d", texts[0]):
+            marks.append((i, texts[0], cnt))
+    marks.sort()
     out: dict[int, tuple[str, float]] = {}
     for k, (start, tag, cnt) in enumerate(marks):
         end = marks[k + 1][0] - 1 if k + 1 < len(marks) else len(rows)
@@ -235,23 +261,23 @@ def read_rows(rows: list[tuple], file_label: str, sheet: str) -> list[NeedLine]:
     if not h:
         return []
     start, span, cols = h
-    # a second ITEM / description / size column starts a side table (bolts list to the right): drop it
-    seen, side = set(), None
-    for c in sorted(cols):
-        f = cols[c]
-        if f in ("item", "description", "profile", "part_no") and f in seen:
-            side = c
-            break
-        seen.add(f)
-    if side is not None:
-        cols = {c: f for c, f in cols.items() if c < side}
-    by_field: dict[str, list[int]] = {}
-    for c, f in cols.items():
-        by_field.setdefault(f, []).append(c)
+    if span == 1:
+        cols = _row_header(rows[start]) or cols
+
+    def fields(cols):
+        by: dict[str, list[int]] = {}
+        for c, f in cols.items():
+            by.setdefault(f, []).append(c)
+        return by
+    by_field = fields(cols)
     out, blanks = [], 0
     blocks, specs = block_counts(rows), sheet_specs(rows)
     for r_i in range(start + span, len(rows)):
         row = rows[r_i]
+        again = _row_header(row)
+        if again and set(again.values()) >= {"description"} and len(again) >= 3:
+            by_field = fields(again)       # a repeated header: columns may move block by block
+            continue
         get = lambda f, i=0: row[by_field[f][i]] if f in by_field and by_field[f][i] < len(row) else None
         desc, part, prof = _txt(get("description")), _txt(get("part_no")), _txt(get("profile"))
         if not any(_txt(v) for v in row):
@@ -296,7 +322,7 @@ def read_rows(rows: list[tuple], file_label: str, sheet: str) -> list[NeedLine]:
         d = parse_profile(desc) if desc else {"kind": None, "size": None}
         best = p if p.get("size") or p.get("kind") else d
         ln.kind, ln.size_text = best.get("kind") or d.get("kind"), best.get("size") or d.get("size")
-        if d.get("kind") in SECTION_KINDS and p.get("kind") in (None, "plate"):
+        if d.get("kind") in SECTION_KINDS and p.get("kind") != "fastener":
             ln.kind = d["kind"]           # 'ANGLE' + '50mm x 50mm x 6mm': the description names the section
         section = ln.kind in SECTION_KINDS
         for key, attr in (("t_mm", "thickness_mm"), ("w_mm", "width_mm"), ("l_mm", "length_mm")):
@@ -312,7 +338,29 @@ def read_rows(rows: list[tuple], file_label: str, sheet: str) -> list[NeedLine]:
         ln.spec_material, ln.spec_finish = specs.get("material"), specs.get("finish")
         ln.sources = "; ".join(src)
         out.append(ln)
-    return out
+    return _weights_per_line_or_unit(out)
+
+
+def _weights_per_line_or_unit(lines: list[NeedLine]) -> list[NeedLine]:
+    """A weight column can mean one piece or the whole line ('APPROX. WT = qty x 1.18'). Decide per sheet
+    from its own plates (L x W x t x 7.85 per piece): if most stated weights are qty x piece, the column
+    holds line totals; then unit weight = line weight / qty."""
+    votes_line = votes_unit = 0
+    for ln in lines:
+        if ln.kind == "plate" and ln.length_mm and ln.width_mm and ln.thickness_mm and ln.qty and ln.qty > 1 \
+                and ln.unit_weight_kg:
+            piece = ln.length_mm * ln.width_mm * ln.thickness_mm * 7.85e-6
+            if abs(ln.unit_weight_kg / (ln.qty * piece) - 1) < 0.2:
+                votes_line += 1
+            elif abs(ln.unit_weight_kg / piece - 1) < 0.2:
+                votes_unit += 1
+    if votes_line > votes_unit:
+        for ln in lines:
+            if ln.unit_weight_kg is not None and ln.qty:
+                ln.total_weight_kg = ln.total_weight_kg or ln.unit_weight_kg
+                ln.unit_weight_kg = round(ln.unit_weight_kg / ln.qty, 4)
+                ln.sources += "; weight column = line total (per sheet check), unit = line / qty"
+    return lines
 
 
 UEM_PATH = re.compile(r"(^|[\\/])(R\d+|proposals?|offer[^\\/]*|costing|estimation)([\\/]|$)|^UEM_|price|priced", re.I)
@@ -327,7 +375,13 @@ def read_bom(path: Path, file_label: str | None = None) -> list[NeedLine]:
     wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
     try:
         lines, specs = [], {}
-        for ws in wb.worksheets:
+        sheets = wb.worksheets
+        lot = re.search(r"\blot[\s_-]*(\d+)", Path(path).name, re.I)
+        if lot:                    # 'LOT-4 ... weightage.xlsx' with sheets LOT-1, LOT-4, Sheet1: read LOT-4 only
+            same = [ws for ws in sheets if re.fullmatch(rf"\s*lot[\s_-]*{lot.group(1)}\s*", ws.title, re.I)]
+            if same:
+                sheets = same
+        for ws in sheets:
             lines += read_sheet(ws, file_label or Path(path).name)
             for k, v in sheet_specs([tuple(r) for r in ws.iter_rows(max_row=25, values_only=True)]).items():
                 specs.setdefault(k, v)
