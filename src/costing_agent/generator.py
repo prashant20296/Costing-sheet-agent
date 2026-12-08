@@ -17,6 +17,7 @@ from statistics import median
 import pandas as pd
 
 from .rules import blank_from_net, fmt_size, load_rules, parse_size
+from .steel_tables import standard_kg_per_m
 
 DENSITY = {"steel": 7.85, "stainless": 7.95, "aluminium": 2.70}     # kg per m2 per mm thickness
 
@@ -145,6 +146,7 @@ class Item:
     unit_kg: float | None = None             # kg per unit: per piece, or per metre when uom is 'm'
     uom: str = "pcs"
     bought_out: bool = False                 # bolts, nuts ...: priced per piece, not in the steel weight
+    info: bool = False                       # not a material line (certificate, note): nothing to weigh
     source: str = ""
     flags: list = field(default_factory=list)
 
@@ -159,6 +161,24 @@ def _num(v):
         return None if f != f else f
     except (TypeError, ValueError):
         return None
+
+
+NOT_MATERIAL = re.compile(r"certificate|^\s*note\b|\bdocument|^doc\d", re.I)
+SETS_FITTINGS = re.compile(r"\bset\b|assembly|\bassy\b|clamp|junction\s*box|sensor|\bkit\b|coupler|flange|\bflg\b|"
+                           r"\bell\b|elbow|\btee\b|reducer|\bcap\b|nipple|valve|gasket", re.I)
+AREA_UNITS = {"sqm", "m2", "m²", "sq.m", "sq m", "sqmtr"}
+LENGTH_UNITS = {"m", "mtr", "mtrs", "meter", "metre", "rm", "lm"}
+
+
+def _thk_in_text(text) -> float | None:
+    m = re.search(r"(\d+(?:\.\d+)?)\s*(?:mm)?\s*th(?:ic)?k", str(text or ""), re.I)
+    return float(m.group(1)) if m else None
+
+
+def _piece_length_mm(text) -> float | None:
+    """'Strut profile 41x41x1.5mm L=1200mm' -> 1200."""
+    m = re.search(r"\bL\s*=\s*(\d+(?:\.\d+)?)\s*mm", str(text or ""))
+    return float(m.group(1)) if m else None
 
 
 def build_items(need: pd.DataFrame, library: pd.DataFrame, rules: dict,
@@ -191,25 +211,44 @@ def build_items(need: pd.DataFrame, library: pd.DataFrame, rules: dict,
         size_txt = next((x for x in (get("size_text"), get("profile"), r.description)
                          if isinstance(x, str) and re.search(r"\d", x)), "")
         unit = get("unit").strip().lower().rstrip(".") if isinstance(get("unit"), str) else ""
+        text = f"{r.description or ''} {size_txt}"
+        if NOT_MATERIAL.search(str(r.description or "")) or NOT_MATERIAL.search(str(part or "")):
+            it.info, it.source = True, "not a material line (document / note)"
+            items.append(it)
+            continue
         if kind == "fastener" or (not kind and BOUGHT_OUT.search(str(r.description or ""))):
             it.bought_out, it.source = True, "bought-out item (fastener)"
             it.flags.append("bought-out: price per piece from supplier")
             items.append(it)
             continue
-        if kind in SECTION_KINDS and row is None:
-            kgm = section_kg_per_m(kind, size_txt, DENSITY[it.family])
-            length_m = (it.qty / 1000 if unit == "mm" else it.qty if unit in ("m", "mtr", "mtrs", "meter", "rm") else None) \
+        std = standard_kg_per_m(text) if row is None else None
+        strut = re.search(r"\bstrut\b", str(r.description or ""), re.I) and row is None
+        if (kind in SECTION_KINDS or std or strut) and row is None:
+            if std:
+                kgm, how = std[0], f"{std[1]}: {std[0]} kg/m from the standard section table"
+            elif strut:
+                n = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", size_txt or "")][:3]
+                kgm = round((n[0] + 2 * n[1] + 18) * n[2] * DENSITY[it.family] / 1000, 3) if len(n) == 3 else None
+                how = f"strut {size_txt}: ~{kgm} kg/m (lipped channel, approximate)"
+                if kgm:
+                    it.flags.append("strut weight approximate: check the profile catalogue")
+            else:
+                kgm = section_kg_per_m(kind, size_txt, DENSITY[it.family])
+                how = f"{kind} {size_txt}: {kgm} kg/m from the section shape"
+            kind = kind or ("strut" if strut else "section")
+            bom_l = bom_l or _piece_length_mm(r.description)
+            length_m = (it.qty / 1000 if unit == "mm" else it.qty if unit in LENGTH_UNITS else None) \
                 if it.qty else None
             bom_w_line = _num(r.unit_weight_kg)
             if kgm and length_m:
                 it.qty, it.uom, it.unit_kg = round(length_m, 3), "m", kgm
-                it.source = f"{kind} {size_txt}: {kgm} kg/m from the section shape x length"
+                it.source = f"{how} x length"
                 if bom_w_line and abs(kgm * length_m - bom_w_line) > 0.15 * bom_w_line \
                         and abs(kgm - bom_w_line) > 0.15 * bom_w_line:
                     it.flags.append(f"customer BOM says {bom_w_line:g} kg: check")
             elif kgm and bom_l and it.qty:
                 it.unit_kg = round(kgm * bom_l / 1000, 3)
-                it.source = f"{kind} {size_txt}: {kgm} kg/m x {bom_l:g} mm per piece"
+                it.source = f"{how} x {bom_l:g} mm per piece"
             elif bom_w_line:
                 it.unit_kg = bom_w_line
                 it.source = "unit weight given in customer BOM"
@@ -232,6 +271,11 @@ def build_items(need: pd.DataFrame, library: pd.DataFrame, rules: dict,
                          + (" ; thickness from customer BOM" if bom_t else ""))
             if isinstance(row.get("flag"), str) and row["flag"]:
                 it.flags.append(row["flag"][:120])
+        elif unit in AREA_UNITS and (bom_t or _thk_in_text(r.description)) and it.qty:
+            t = bom_t or _thk_in_text(r.description)        # 'PLATE 3 THK', 109.8 sqm
+            it.thickness_mm, it.uom = t, "m2"
+            it.unit_kg = round(t * DENSITY[it.family], 3)
+            it.source = f"plate {t:g} mm given by area: {it.unit_kg} kg/m2 x m2"
         elif bom_t and bom_l and bom_w:
             net = (max(bom_l, bom_w) / 1000, min(bom_l, bom_w) / 1000)
             it.thickness_mm, it.blank = bom_t, blank_from_net(net, rules)
@@ -241,6 +285,9 @@ def build_items(need: pd.DataFrame, library: pd.DataFrame, rules: dict,
             it.unit_kg = _num(r.unit_weight_kg)
             it.thickness_mm = bom_t
             it.source = "unit weight given in customer BOM"
+        elif SETS_FITTINGS.search(str(r.description or "")):
+            it.bought_out, it.source = True, "bought-out set / fitting"     # junction box set, flange, elbow
+            it.flags.append("bought-out set or fitting: price per piece")
         else:
             it.thickness_mm = bom_t
             it.flags.append("size or weight unknown: estimator to fill")
@@ -334,7 +381,7 @@ def make_draft(inquiry_id: str, need: pd.DataFrame, library: pd.DataFrame, histo
         costs = build_costs(items, history, finish)
     flags = [f"line {i.line} {i.part_no or i.description}: {f}" for i in items for f in i.flags]
     flags += [f"{c.label}: {f}" for c in costs for f in c.flags]
-    unknown = sum(1 for i in items if i.unit_kg is None)
+    unknown = sum(1 for i in items if i.unit_kg is None and not i.bought_out and not i.info)
     if unknown:
         flags.insert(0, f"{unknown} of {len(items)} lines have no weight: totals are incomplete")
     if default_family:

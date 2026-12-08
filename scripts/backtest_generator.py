@@ -69,7 +69,7 @@ for inq, g in need.groupby("inquiry_id"):
                  "offer_total": s["offer_total"],
                  "vs_offer_pct": round((d.final_total / s["offer_total"] - 1) * 100, 1)
                  if s["offer_total"] and s["offer_total"] > 0 and d.final_total else None,
-                 "weight_cover_pct": round(100 * sum(1 for i in d.items if i.unit_kg or i.bought_out) / max(len(d.items), 1)),
+                 "weight_cover_pct": round(100 * sum(1 for i in d.items if i.unit_kg or i.bought_out or i.info) / max(len(d.items), 1)),
                  "flags": len(d.flags), "compared_with": next((f for f in d.flags if f.startswith("cost profile")), "")[34:90]})
 
 P, J = pd.DataFrame(parts), pd.DataFrame(jobs)
