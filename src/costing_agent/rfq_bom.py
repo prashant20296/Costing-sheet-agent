@@ -48,14 +48,17 @@ def field_of(title: str) -> str | None:
 _N = r"(\d+(?:[.,]\d+)?)"
 _X = r"\s*(?:mm)?\s*[x×*X]\s*"
 SECTIONS = [  # (kind, regex) - the size text after the keyword is kept as written
+    ("fastener", r"\bbolt|\bnut\b|washer|anchor\s*bolt|\bstud\b"),   # before 'flat': 'flat washer'
     ("beam", r"\b(UB|UC|IPE|HEA|HEB|HEM|W|ISMB|NPB)\s*-?\s*\d"),
-    ("channel", r"\b(UPN|PFC|UPE|ISMC|CHANNEL|C)\s*-?\s*\d|\bC\s*channel"),
+    ("channel", r"\b(UPN|PFC|UPE|ISMC|CHANNEL|C)\s*-?\s*\d|\bC\s*channel|\bchannel\b"),
     ("hollow", r"\b(SHS|RHS|CHS|HSS|PIPE|TUBE)\b"),
     ("angle", r"\b(L|ANGLE|EA|UA)\s*-?\s*\d|\bangle\b"),
     ("flat", r"\bFLAT(\s*BAR)?\b|\bFB\s*\d"),
     ("plate", r"\bPL\.?\s*\d|\bplate\b|chequer|grating"),
-    ("fastener", r"\bM\d{1,2}\b|\bbolt|\bnut\b|washer|anchor\s*bolt"),
+    ("fastener", r"\bM\d{1,2}\b"),
 ]
+SECTION_KINDS = {"fastener", "beam", "channel", "hollow", "angle", "flat"}
+TOTAL_ROW = re.compile(r"^\s*((sub\s*-?\s*|grand\s*)?total\b|(weight|wt\.?)\s*/\s*(pc|piece|set)|weight\s+per\s)", re.I)
 
 
 def _f(s: str) -> float:
@@ -202,8 +205,9 @@ def read_rows(rows: list[tuple], file_label: str, sheet: str) -> list[NeedLine]:
             continue
         blanks = 0
         first = next((_txt(v) for v in row if _txt(v)), "") or ""
-        if re.match(r"(sub\s*-?\s*)?total\b", first, re.I) or not (desc or part or prof):
-            continue
+        if re.match(r"(sub\s*-?\s*)?total\b", first, re.I) or not (desc or part or prof) \
+                or (desc and TOTAL_ROW.match(desc)):
+            continue                                   # totals and 'Weight/Pc.' rows are not items
         if all(_num(get(f)) is None for f in ("qty", "qty_total", "length", "thickness", "unit_weight")) \
                 and not (prof and parse_profile(prof)["size"]) and not part:
             continue                                   # a section title or note, not a line
@@ -236,7 +240,12 @@ def read_rows(rows: list[tuple], file_label: str, sheet: str) -> list[NeedLine]:
         d = parse_profile(desc) if desc else {"kind": None, "size": None}
         best = p if p.get("size") or p.get("kind") else d
         ln.kind, ln.size_text = best.get("kind") or d.get("kind"), best.get("size") or d.get("size")
+        if d.get("kind") in SECTION_KINDS and p.get("kind") in (None, "plate"):
+            ln.kind = d["kind"]           # 'ANGLE' + '50mm x 50mm x 6mm': the description names the section
+        section = ln.kind in SECTION_KINDS
         for key, attr in (("t_mm", "thickness_mm"), ("w_mm", "width_mm"), ("l_mm", "length_mm")):
+            if section and key != "t_mm":
+                continue                  # a section's 50 x 50 is its shape, not a plate's length x width
             for name, parsed in (("profile", p), ("desc", d)):
                 if getattr(ln, attr) is None and parsed.get(key) is not None:
                     setattr(ln, attr, parsed[key])

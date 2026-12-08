@@ -33,6 +33,32 @@ def material_hint(text) -> str | None:
     return None
 
 
+SECTION_KINDS = {"angle", "channel", "flat", "hollow", "beam"}
+BOUGHT_OUT = re.compile(r"\bbolt|\bnut\b|washer|\bstud\b|anchor", re.I)
+
+
+def section_kg_per_m(kind: str, text, density: float = 7.85) -> float | None:
+    """kg per metre of a section from its size text (radii ignored, about 1-3 % high or low)."""
+    t = str(text or "")
+    n = [float(x.replace(",", ".")) for x in re.findall(r"\d+(?:[.,]\d+)?", t)]
+    area = None
+    if kind == "angle" and len(n) >= 3:
+        area = (n[0] + n[1] - n[2]) * n[2]
+    elif kind == "angle" and len(n) == 2:
+        area = (2 * n[0] - n[1]) * n[1]
+    elif kind == "channel" and len(n) >= 3:
+        area = (n[0] + 2 * n[1] - 2 * n[2]) * n[2]
+    elif kind == "flat" and len(n) >= 2:
+        area = max(n[:3]) * min(n[:3])
+    elif kind == "hollow" and len(n) == 2 or (kind == "hollow" and re.search(r"chs|pipe|tube|\bod\b", t, re.I) and len(n) >= 2):
+        area = 3.1416 * n[-1] * (n[0] - n[-1])
+    elif kind == "hollow" and len(n) >= 3:
+        area = 2 * n[2] * (n[0] + n[1] - 2 * n[2])
+    elif kind == "beam" and re.search(r"\b(UB|UC)\b", t, re.I) and len(n) >= 3:
+        return n[2]                                   # UB 203x133x25: 25 kg/m is in the name
+    return round(area * density / 1000, 3) if area and area > 0 else None
+
+
 def material_family(text) -> str:
     return material_hint(text) or "steel"
 
@@ -112,7 +138,9 @@ class Item:
     qty: float | None
     thickness_mm: float | None = None
     blank: tuple | None = None               # (L, W) in m, long side first
-    unit_kg: float | None = None
+    unit_kg: float | None = None             # kg per unit: per piece, or per metre when uom is 'm'
+    uom: str = "pcs"
+    bought_out: bool = False                 # bolts, nuts ...: priced per piece, not in the steel weight
     source: str = ""
     flags: list = field(default_factory=list)
 
@@ -148,6 +176,40 @@ def build_items(need: pd.DataFrame, library: pd.DataFrame, rules: dict,
             if not (jobs - {exclude_job, "nan", ""}):
                 row = None
         bom_t, bom_l, bom_w = _num(r.thickness_mm), _num(r.length_mm), _num(r.width_mm)
+        get = lambda name: getattr(r, name, None)
+        kind = get("kind") if isinstance(get("kind"), str) else ""
+        size_txt = next((x for x in (get("size_text"), get("profile"), r.description)
+                         if isinstance(x, str) and re.search(r"\d", x)), "")
+        unit = get("unit").strip().lower().rstrip(".") if isinstance(get("unit"), str) else ""
+        if kind == "fastener" or (not kind and BOUGHT_OUT.search(str(r.description or ""))):
+            it.bought_out, it.source = True, "bought-out item (fastener)"
+            it.flags.append("bought-out: price per piece from supplier")
+            items.append(it)
+            continue
+        if kind in SECTION_KINDS and row is None:
+            kgm = section_kg_per_m(kind, size_txt, DENSITY[it.family])
+            length_m = (it.qty / 1000 if unit == "mm" else it.qty if unit in ("m", "mtr", "mtrs", "meter", "rm") else None) \
+                if it.qty else None
+            bom_w_line = _num(r.unit_weight_kg)
+            if kgm and length_m:
+                it.qty, it.uom, it.unit_kg = round(length_m, 3), "m", kgm
+                it.source = f"{kind} {size_txt}: {kgm} kg/m from the section shape x length"
+                if bom_w_line and abs(kgm * length_m - bom_w_line) > 0.15 * bom_w_line \
+                        and abs(kgm - bom_w_line) > 0.15 * bom_w_line:
+                    it.flags.append(f"customer BOM says {bom_w_line:g} kg: check")
+            elif kgm and bom_l and it.qty:
+                it.unit_kg = round(kgm * bom_l / 1000, 3)
+                it.source = f"{kind} {size_txt}: {kgm} kg/m x {bom_l:g} mm per piece"
+            elif bom_w_line:
+                it.unit_kg = bom_w_line
+                it.source = "unit weight given in customer BOM"
+                it.flags.append(f"{kind}: piece length not in the BOM, BOM weight used")
+            else:
+                it.source = "-"
+                it.flags.append(f"{kind} {size_txt}: length or weight unknown, estimator to fill")
+            it.thickness_mm = bom_t
+            items.append(it)
+            continue
         if row is not None and _num(row.get("best_thick_mm")) and parse_size(row.get("blank_size")):
             it.thickness_mm = bom_t or _num(row["best_thick_mm"])
             it.blank = parse_size(row["blank_size"])
@@ -171,9 +233,7 @@ def build_items(need: pd.DataFrame, library: pd.DataFrame, rules: dict,
             it.source = "unit weight given in customer BOM"
         else:
             it.thickness_mm = bom_t
-            kind = str(r.kind or "")
-            it.flags.append("bought-out / fastener: price separately" if kind == "fastener"
-                            else "size or weight unknown: estimator to fill")
+            it.flags.append("size or weight unknown: estimator to fill")
             it.source = "-"
         items.append(it)
     return items
@@ -370,6 +430,7 @@ def build_costs_from_jobs(items: list, h: History, profiles: dict, jobs: list, w
                             r.source("AED/kg for " + fam) if r else "no past rate: estimator",
                             [] if r else [f"no past {fam} rate"]))
     ps = [profiles[j] for j in jobs]
+    profiles = profiles or {}
     cats = sorted({c for p in ps for c in p.per_kg})
     names = ", ".join(jobs[:5]) + (" ..." if len(jobs) > 5 else "")
     for cat in cats:
@@ -381,6 +442,11 @@ def build_costs_from_jobs(items: list, h: History, profiles: dict, jobs: list, w
         out.append(CostItem(cat.replace("_", " ").capitalize(), cat, "per_kg", round(total_kg, 2), m,
                             round(total_kg * m, 2),
                             f"median AED/kg of {len(ps)} comparable jobs ({why}: {names}); used in {used} of them"))
+    bo = [it for it in items if it.bought_out]
+    if bo:
+        out.append(CostItem(f"Bought-out items ({len(bo)} lines: bolts, nuts ...)", "bought_out", "per_lot",
+                            float(sum(it.qty or 0 for it in bo)), None, None, "supplier price per piece",
+                            ["bought-out items: estimator to price"]))
     # finish work the RFQ asks for but the comparable jobs did not have: add it, flagged
     have = {c.category for c in out}
     for cat, evidence in (finish or {}).items():
@@ -396,10 +462,15 @@ def build_costs_from_jobs(items: list, h: History, profiles: dict, jobs: list, w
     direct = sum(c.amount or 0 for c in out)
     for cat, attr in (("contingency", "contingency_pct"), ("margin", "margin_pct")):
         vals = [getattr(p, attr) for p in ps if getattr(p, attr) is not None]
+        fallback = False
+        if not vals and cat == "margin":   # the comparable jobs show no margin: use the package's
+            vals, fallback = [p.margin_pct for p in profiles.values() if p.margin_pct is not None], True
         if not vals:
             continue
         pct = round(float(median(vals)), 2)
         base = direct if cat == "contingency" else sum(c.amount or 0 for c in out)
         out.append(CostItem(cat.capitalize(), cat, "pct", round(base, 2), pct, round(base * pct / 100, 2),
-                            f"median % of {len(vals)} comparable jobs ({names})"))
+                            f"median % of {len(vals)} " + ("past jobs of the package" if fallback
+                                                           else f"comparable jobs ({names})"),
+                            ["comparable jobs show no margin: package median used"] if fallback else []))
     return out

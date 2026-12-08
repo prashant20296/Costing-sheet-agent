@@ -29,7 +29,7 @@ def test_items_library_bom_size_and_unknown():
     a, b, c = build_items(need, LIB, DEFAULTS)
     assert a.unit_kg == pytest.approx(0.46 * 0.33 * 20 * 7.85, rel=1e-3) and a.source.startswith("part library")
     assert b.blank == pytest.approx((0.31, 0.23)) and b.source.startswith("customer BOM")   # + 10 / 30 mm
-    assert c.unit_kg is None and "fastener" in c.flags[0]
+    assert c.unit_kg is None and c.bought_out and "bought-out" in c.flags[0]
 
 
 def test_part_seen_only_in_the_left_out_job_is_unknown():
@@ -83,3 +83,16 @@ def test_draft_workbook_has_formulas(tmp_path):
     formulas = [c.value for row in ws.iter_rows() for c in row if isinstance(c.value, str) and c.value.startswith("=")]
     assert any(f.startswith("=SUMIF(") for f in formulas) and any("C" in f and "*D" in f for f in formulas)
     assert "DRAFT" in ws["A1"].value and d.flags
+
+
+def test_sections_weighed_by_length_and_kg_per_m():
+    from costing_agent.generator import section_kg_per_m
+    assert section_kg_per_m("angle", "50mm x 50mm x 6mm") == pytest.approx(4.427, abs=0.01)    # (50+50-6)*6
+    assert section_kg_per_m("channel", "100mm x 50mm x 6mm") == pytest.approx(8.855, abs=0.01)   # radii ignored: ~5 % low
+    assert section_kg_per_m("flat", "50mm x 6mm") == pytest.approx(2.355, abs=0.001)
+    assert section_kg_per_m("beam", "UB 203x133x25") == 25
+    need = pd.DataFrame([{"part_no": None, "description": "Angle", "material": None, "qty": 500, "unit": "mm",
+                          "thickness_mm": 6, "length_mm": None, "width_mm": None, "unit_weight_kg": 2.25,
+                          "kind": "angle", "size_text": "50mm x 50mm x 6", "profile": "50mm x 50mm x 6mm"}])
+    it = build_items(need, LIB, DEFAULTS)[0]
+    assert (it.qty, it.uom) == (0.5, "m") and it.total_kg == pytest.approx(2.21, abs=0.02) and not it.flags

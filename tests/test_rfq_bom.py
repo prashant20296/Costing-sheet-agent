@@ -81,3 +81,17 @@ def test_uem_files_are_recognised():
     assert is_uem_file("UEM_13369_2025_R0 -BOM.xlsx")
     assert not is_uem_file(r"RFQ\Structural_BOM.xlsx")
     assert not is_uem_file("BOM.xlsx")
+
+
+def test_sections_bolts_and_total_rows(tmp_path):
+    p = _wb(tmp_path, [["ITEM", "QTY", "UOM", "SIZE", "DESCRIPTON", "APPROX. WT"],
+                       ["001", 500, "mm", "50mm x 50mm x 6mm", "Angle", 2.25],
+                       ["002", 2, "No", "100mm x 50mm x 6mm", "CHANNEL", 3.18],
+                       ["003", 4, "No", "12 X 100", "HDG - ANCHOR BOLT WITH 2 FLAT WASHER", 0.2],
+                       ["004", 1, "No", "250mm x 250mm x 10mm", "COUNTER PLATE", 4.9],
+                       [None, 56, None, None, "Weight/Pc.", 14.5]])
+    a, c, b, pl = read_bom(p)                       # the 'Weight/Pc.' row is not an item
+    assert (a.kind, a.thickness_mm, a.length_mm, a.width_mm) == ("angle", 6, None, None)
+    assert c.kind == "channel" and c.length_mm is None
+    assert b.kind == "fastener"
+    assert (pl.kind, pl.length_mm, pl.width_mm, pl.thickness_mm) == ("plate", 250, 250, 10)
