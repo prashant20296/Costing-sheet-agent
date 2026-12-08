@@ -45,8 +45,9 @@ def _summary_row(inq: dict, parsed, offer, rec) -> dict:
     costed = [s for s in parsed.scenarios if s.layout != "other"]
     flags = sum(len(l.flags) for s in costed for l in s.lines) + sum(len(s.warnings) for s in costed)
     unmapped = sum(1 for s in costed for l in s.lines if l.category is None)
-    # a build-up tab (estimator's side working) is the headline only when no standard layout was read
-    standard = [s for s in costed if s.layout != "buildup"]
+    # a build-up tab (estimator's side working) or a priced customer BOQ (often an offer annex) is the
+    # headline only when no standard layout was read
+    standard = [s for s in costed if s.layout not in ("buildup", "priced_boq")]
     pool = standard if any(s.final_total for s in standard) else costed
     best = next((s for s in pool if rec and rec.best_scenario and rec.best_scenario.startswith(s.sheet)), None)
     best = best or next((s for s in pool if s.final_total), None)

@@ -529,6 +529,9 @@ def parse_sheet(sheet: str, rows: list[Row]) -> Scenario:
     if not sc.lines and not sc.boq:
         from .parse_buildup import parse_buildup_sheet     # last resort: the estimator's own working
         sc = parse_buildup_sheet(sheet, rows)
+    if not sc.lines and not sc.boq:
+        from .parse_priced_boq import parse_priced_boq_sheet
+        sc = parse_priced_boq_sheet(sheet, rows)
     for c in errors:
         sc.warnings.append(f"{c.coord}: error value {c.value}")
     if not sc.lines and not sc.boq:

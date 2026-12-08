@@ -71,3 +71,18 @@ def test_parse_sheet_uses_buildup_only_as_last_resort():
     assert parse_sheet("R1", _rows(SHEET_12954_LIKE)).layout == "buildup"
     notes = {1: {"A": "Remarks only"}, 2: {"A": "Delivery 4 weeks", "B": 4}}
     assert parse_sheet("Notes", _rows(notes)).layout == "other"
+
+
+def test_priced_boq_items_become_boq_lines():
+    from costing_agent.parse_priced_boq import parse_priced_boq_sheet
+    spec = {6: {"A": "Sr.No.", "B": "Item Description", "C": "Unit ", "D": "Quantity ",
+                "E": "Unit Rate in AED", "F": "Total in AED", "G": "Remark "},
+            8: {"A": 1, "B": "Supply Underground pits steel"},
+            9: {"A": 1.1, "B": "Galvanized Grating", "C": "SQM ", "D": 22, "E": 1150, "F": (25300, "=E9*D9")},
+            10: {"A": 1.4, "B": "Galvanized and painted steel", "C": "KG", "D": 27085.25, "E": 14.85,
+                 "F": (402215.96, "=E10*D10")}}
+    sc = parse_priced_boq_sheet("UG", _rows(spec))
+    assert sc.layout == "priced_boq" and len(sc.boq) == 2
+    assert sc.boq[0].item_no == "1.1" and sc.boq[1].uom == "KG" and sc.total_weight_kg == 27085.25
+    assert sc.final_total == 25300 + 402215.96
+    assert parse_sheet("UG", _rows(spec)).layout == "priced_boq"
