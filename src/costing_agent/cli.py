@@ -45,8 +45,11 @@ def _summary_row(inq: dict, parsed, offer, rec) -> dict:
     costed = [s for s in parsed.scenarios if s.layout != "other"]
     flags = sum(len(l.flags) for s in costed for l in s.lines) + sum(len(s.warnings) for s in costed)
     unmapped = sum(1 for s in costed for l in s.lines if l.category is None)
-    best = next((s for s in costed if rec and rec.best_scenario and rec.best_scenario.startswith(s.sheet)), None)
-    best = best or next((s for s in costed if s.final_total), None)
+    # a build-up tab (estimator's side working) is the headline only when no standard layout was read
+    standard = [s for s in costed if s.layout != "buildup"]
+    pool = standard if any(s.final_total for s in standard) else costed
+    best = next((s for s in pool if rec and rec.best_scenario and rec.best_scenario.startswith(s.sheet)), None)
+    best = best or next((s for s in pool if s.final_total), None)
     offer_total = (sum(it.total or 0 for it in offer.items) if offer and offer.items else
                    (offer.grand_totals[0] if offer and offer.grand_totals else None))
     all_m = (rec.matches + ([rec.total_match] if rec.total_match else [])) if rec else []
