@@ -160,6 +160,30 @@ def _draft_p7(a) -> None:
         print(f"  {it.kind} {it.family} {it.height_m} m lit={it.lit} x{it.qty:g}: unit price {it.unit_price}")
 
 
+def _draft_p9(a) -> None:
+    """Package 9 draft: GRP items from moulder price x markup, steel items via the package 1 model."""
+    import json
+    from .draft_xlsx import write_p9_draft
+    from .enclosure import load_tabs
+    from .sunshades import load_grp_tabs, make_p9_draft
+    b9 = a.batch if a.batch != Path("data/interim/packages/pkg8/batch") else Path("data/interim/packages/pkg9/batch")
+    lines: list[tuple[str, float | None]] = [(t, None) for t in a.item]
+    if a.from_offer:
+        f = next(iter(sorted((b9 / a.inquiry).glob("*.json"))), None)
+        offer = (json.loads(f.read_text(encoding="utf-8")).get("offer") or {}) if f else {}
+        lines += [(ln.get("description") or "", ln.get("qty")) for ln in offer.get("items") or []
+                  if (ln.get("description") or "").strip()]
+    if not lines:
+        raise SystemExit("package 9 needs the items: --item \"GRP sunshade 450 (W) x 400 (D) x 300 (H) - 50 Nos\" "
+                         "(repeat per item), or --from-offer for a back-test")
+    d = make_p9_draft(a.inquiry, lines, load_grp_tabs(b9), load_tabs(b9.parent.parent / "pkg1" / "batch"),
+                      exclude_job=a.inquiry)
+    path = write_p9_draft(d, a.out / f"{a.inquiry}_draft.xlsx")
+    print(f"{path}: {len(d.items)} lines, draft total {d.final_total:,.2f}, {len(d.flags)} flags")
+    for it in d.items:
+        print(f"  {it.kind} {it.area_m2} m2 x{it.qty:g}: unit price {it.unit_price}")
+
+
 def _draft_p1(a) -> None:
     """Package 1 draft: enclosure items (type, size, qty, material) -> size-based costing."""
     import json
@@ -249,7 +273,7 @@ def main(argv: list[str] | None = None) -> None:
     p7.add_argument("--drawings", type=Path, default=Path("data/interim/rfq_drawings_pkg8_drawings.csv"))
     p7.add_argument("--customer")
     p7.add_argument("--out", type=Path, default=Path("outputs/drafts"))
-    p7.add_argument("--package", type=int, default=8, help="8 = BOM-based (default); 1 = size-based enclosures; 7 = windsocks/poles (closest past lines)")
+    p7.add_argument("--package", type=int, default=8, help="8 = BOM-based (default); 1 = size-based enclosures; 7 = windsocks/poles (closest past lines); 9 = GRP/sunshades")
     p7.add_argument("--item", action="append", default=[],
                     help="package 1: one enclosure per --item, e.g. \"SS316L insulated panel 1500 x 800 x 1800 - 6 Nos\"")
     p7.add_argument("--from-offer", action="store_true",
@@ -262,6 +286,9 @@ def main(argv: list[str] | None = None) -> None:
         return
     if a.cmd == "draft" and a.package == 7:
         _draft_p7(a)
+        return
+    if a.cmd == "draft" and a.package == 9:
+        _draft_p9(a)
         return
     if a.cmd == "draft":
         import pandas as pd

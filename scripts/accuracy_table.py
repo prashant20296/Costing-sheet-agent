@@ -58,6 +58,17 @@ if j7.is_file() and i7.is_file():
                    within_20_job=f"{(g <= 20).mean():.0%}", items_tested=len(ip),
                    median_gap_item_pct=round(ip.median(), 1),
                    note="input = offer wording; items = windsock/pole lines (services, boards are worse)")
+j9, i9 = IN / "backtest_pkg9_jobs.csv", IN / "backtest_pkg9_items.csv"
+if j9.is_file() and i9.is_file():
+    j, i = pd.read_csv(j9, dtype={"inquiry_id": str}), pd.read_csv(i9, dtype={"inquiry_id": str})
+    g = j["gap_pct"].dropna().abs()
+    ig = i["gap_pct"].dropna().abs()
+    rows[9].update(generator="GRP: moulder price/m2 x markup of nearest past tabs; steel items via P1 model",
+                   jobs_tested=len(g), median_gap_job_pct=round(g.median(), 1),
+                   within_20_job=f"{(g <= 20).mean():.0%}", items_tested=len(ig),
+                   median_gap_item_pct=round(ig.median(), 1),
+                   note=f"only {len(ig)} of {len(i)} offer lines priced: GRP items larger than any past tab and "
+                        "services are left to the estimator / moulder quote")
 T = pd.DataFrame(rows.values()).sort_values("inquiries", ascending=False)
 T["updated"] = date.today().isoformat()
 T.to_csv(IN / "accuracy_by_package.csv", index=False)

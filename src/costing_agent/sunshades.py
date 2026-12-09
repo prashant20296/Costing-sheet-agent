@@ -1,0 +1,161 @@
+"""Package 9 (GRP and sunshades): GRP parts priced from the moulder, steel items as package 1.
+
+How P9 costing sheets are built (seen in 6 jobs): the GRP part is bought from a GRP moulder per piece
+('FRP Industries 95/pc'), plus bought-out items, our steel mounting, labour and margin. So:
+  GRP items   moulder price = AED per m2 of box area of the nearest past tabs (by size) x this box's area
+              selling price = moulder price x markup of the past tabs with the closest wording
+                              ('only GRP portion' ~1.6x; with steel mounting 2-7x)
+  steel items (racks, shelters, houses, frames without GRP words): enclosure.py (package 1 tabs)
+  services    (PMI, NDT, documents, packing, calculations): not priced, flagged
+"""
+from __future__ import annotations
+
+import json
+import math
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from statistics import median
+
+import pandas as pd
+
+from .enclosure import box_area_m2, item_from_text as enc_item, parse_dims, parse_qty, price_item, text_similarity
+
+K, W_TEXT = 3, 2.0
+MARKUP_BY = "size"   # past tabs giving the markup: nearest by size (back-test: size 39.4 %, wording 39.5 %, all 58.7 %)
+SERVICE = re.compile(r"\bpmi\b|\bndt\b|documentation|packing|calculation|certificat|inspection|\bdpt\b", re.I)
+GRP = re.compile(r"\bgrp\b|\bfrp\b|fib(re|er)\s*glass|sunshade|sun\s*shade", re.I)
+
+
+STEEL = re.compile(r"\brack|\bframe|\bstand\b|shelter|\bshed\b|\bhouse\b|structure|canopy\s*assembly", re.I)
+
+
+def kind_of(text) -> str:
+    """In P9 a sized line is GRP unless it names a steel product and no GRP ('For LT_400W x 300D x 100H mm'
+    is a GRP sunshade; 'rack with canopy' is steel; 'GRP analyser house' is GRP)."""
+    t = str(text or "")
+    if SERVICE.search(t) and not parse_dims(t):
+        return "service"
+    if GRP.search(t):
+        return "grp"
+    return "steel" if STEEL.search(t) else "grp"
+
+
+def load_grp_tabs(batch_dir: Path) -> pd.DataFrame:
+    """Past tabs with a moulder line: size, moulder price per piece, selling price per piece."""
+    rows = []
+    for f in sorted(Path(batch_dir).glob("*/*.json")):
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        for s in (d.get("costing") or {}).get("scenarios", []):
+            sup = [ln for ln in s.get("lines", []) if re.search(r"\bfrp\b|\bgrp\b", str(ln.get("label") or ""), re.I)
+                   and (ln.get("rate") or 0) > 0 and (ln.get("amount") or 0) > 0]
+            total = (s.get("totals") or {}).get("final_total") or 0
+            dims = parse_dims(s.get("title"))
+            if not sup or not dims or total <= 0 or kind_of(s.get("title")) != "grp":
+                continue      # a steel shed with a GRP roof is not a GRP reference
+            ln = sup[0]
+            pieces = ln["amount"] / ln["rate"]
+            area = box_area_m2(dims)
+            if not area or pieces <= 0:
+                continue
+            sell = total / pieces
+            rows.append({"job": f.parent.name, "sheet": s.get("sheet"), "text": s.get("title") or "",
+                         "area_m2": area, "moulder_unit": ln["rate"], "moulder_m2": ln["rate"] / area,
+                         "sell_unit": round(sell, 2), "markup": round(sell / ln["rate"], 3)})
+    return pd.DataFrame(rows)
+
+
+@dataclass
+class P9Item:
+    label: str
+    qty: float
+    kind: str
+    dims: tuple | None = None
+    area_m2: float | None = None
+    moulder_unit: float | None = None
+    markup: float | None = None
+    unit_price: float | None = None
+    refs: list = field(default_factory=list)
+    costs: list = field(default_factory=list)     # (category, basis, base, rate, amount, source)
+    flags: list = field(default_factory=list)
+
+
+def price_grp(it: P9Item, grp: pd.DataFrame, exclude: str | None = None) -> P9Item:
+    pool = grp[grp["job"] != exclude] if exclude else grp
+    if not it.area_m2 or pool.empty:
+        it.flags.append("no size or no past GRP tab: estimator to price (moulder quote)")
+        return it
+    if it.area_m2 > 2 * pool["area_m2"].max():
+        # back-test: GRP items beyond the past sizes came out a median 110 % off; no number is better
+        it.flags.append(f"{it.area_m2:.1f} m2 is far larger than any past GRP tab ({pool['area_m2'].max():.1f} m2): "
+                        "not priced, get the moulder's quote")
+        return it
+    by_size = pool.assign(d=(pool["area_m2"].map(math.log) - math.log(it.area_m2)).abs()).nsmallest(K, "d")
+    it.moulder_unit = round(float(median(by_size["moulder_m2"])) * it.area_m2, 2)
+    sim = pd.Series(text_similarity(it.label, list(pool["text"])), index=pool.index)
+    by_words = pool.assign(d=W_TEXT * (1 - sim) + (pool["area_m2"].map(math.log) - math.log(it.area_m2)).abs()
+                           ).nsmallest(K, "d")
+    it.markup = round(float(median((by_words if MARKUP_BY == "words" else by_size if MARKUP_BY == "size"
+                                    else pool)["markup"])), 3)
+    if re.search(r"only\s*(the\s*)?grp|grp\s*portion\s*only|only\s*frp", it.label, re.I):
+        low = pool[pool["markup"] < 2]
+        if len(low):
+            it.markup = round(float(median(low["markup"])), 3)
+            it.flags.append("'GRP portion only': markup of past GRP-only tabs used")
+    it.unit_price = round(it.moulder_unit * it.markup, 2)
+    it.refs = [f"{r.job}/{r.sheet} (moulder {r.moulder_m2:.0f}/m2)" for r in by_size.itertuples()] + \
+              [f"{r.job}/{r.sheet} (markup x{r.markup:.2f})" for r in by_words.itertuples()]
+    base = it.moulder_unit * it.qty
+    it.costs = [("grp_moulder", "per_unit", it.qty, it.moulder_unit, round(base, 2),
+                 f"median moulder AED/m2 of nearest past tabs x {it.area_m2:.2f} m2: get the moulder's quote"),
+                ("mounting_labour_overheads_margin", "x moulder", round(base, 2), round(it.markup - 1, 3),
+                 round(base * (it.markup - 1), 2),
+                 "rest of the selling price of the past tabs with the closest wording (steel mounting, "
+                 "bought-out, labour, margin)")]
+    if by_words["markup"].max() > 2 * by_words["markup"].min():
+        it.flags.append(f"past markups differ {by_words['markup'].min():.1f}-{by_words['markup'].max():.1f}x: "
+                        "check mounting scope")
+    it.flags.append("GRP price is the moulder's: confirm with a quote")
+    return it
+
+
+def price_steel(it: P9Item, tabs: pd.DataFrame, exclude: str | None = None) -> P9Item:
+    e = enc_item(it.label, qty=it.qty)
+    if e is None:
+        it.flags.append("no size: estimator to price")
+        return it
+    price_item(e, tabs, exclude)
+    it.unit_price, it.refs = e.unit_price, e.refs
+    it.costs = list(e.costs)
+    it.flags += e.flags + ["steel item priced with the package 1 (enclosure) model"]
+    return it
+
+
+@dataclass
+class P9Draft:
+    inquiry_id: str
+    items: list
+    final_total: float
+    flags: list
+
+
+def make_p9_draft(inquiry_id: str, lines: list[tuple[str, float | None]], grp: pd.DataFrame,
+                  p1_tabs: pd.DataFrame, exclude_job: str | None = None) -> P9Draft:
+    items = []
+    for text, qty in lines:
+        dims = parse_dims(text)
+        it = P9Item(label=str(text), qty=qty or parse_qty(text) or 1.0, kind=kind_of(text), dims=dims,
+                    area_m2=box_area_m2(dims) if dims else None)
+        if it.kind == "service":
+            it.flags.append("service line: estimator to price")
+        elif it.kind == "grp":
+            price_grp(it, grp, exclude_job)
+        else:
+            price_steel(it, p1_tabs, exclude_job)
+        items.append(it)
+    total = sum((it.unit_price or 0) * it.qty for it in items)
+    flags = [f"{it.label[:60]}: {f}" for it in items for f in it.flags]
+    return P9Draft(inquiry_id, items, round(total, 2), flags)
