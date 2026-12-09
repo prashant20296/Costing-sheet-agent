@@ -207,6 +207,44 @@ def _draft_skid(a) -> None:
           f"draft total {d.final_total:,.2f}, {len(d.flags)} flags")
 
 
+def _draft_p6(a) -> None:
+    """Package 6 (trading): the principal's quote -> our price (FX x uplift of past trading jobs)."""
+    import json
+    import pandas as pd
+    from .draft_xlsx import write_trade_draft
+    from .trading import load_uplifts, make_trade_draft
+    bdir = Path("data/interim/packages/pkg6/batch")
+    lines: list[dict] = []
+    if a.from_costing:
+        f = next(iter(sorted((bdir / a.inquiry).glob("*.json"))), None)
+        d = json.loads(f.read_text(encoding="utf-8")) if f else {}
+        for s in (d.get("costing") or {}).get("scenarios", []):
+            lines = [{"description": b.get("description"), "qty": b.get("qty"), "uom": b.get("uom"),
+                      "principal_price": b.get("supplier_unit_cost"), "currency": b.get("currency") or "EUR"}
+                     for b in s.get("boq", []) if b.get("supplier_unit_cost")]
+            if lines:
+                break
+    elif a.principal:
+        p = pd.read_csv(a.principal)
+        cols = {c.lower().strip(): c for c in p.columns}
+        price = next((cols[c] for c in ("price", "unit_price", "principal_price", "unit price") if c in cols), None)
+        if not price or "description" not in cols:
+            raise SystemExit("principal CSV needs columns description, qty, price (and uom, currency)")
+        for r in p.to_dict("records"):
+            lines.append({"description": r[cols["description"]], "qty": r.get(cols.get("qty", ""), 1),
+                          "uom": r.get(cols.get("uom", "")), "principal_price": r[price],
+                          "currency": r.get(cols.get("currency", ""), "EUR")})
+    if not lines:
+        raise SystemExit("package 6 needs the principal's quote: --principal <csv: description, qty, uom, price, "
+                         "currency>, or --from-costing for a back-test")
+    fx = {k.upper(): float(v) for k, v in (x.split("=") for x in a.fx)}
+    d = make_trade_draft(a.inquiry, lines, load_uplifts(bdir), quote_currency=a.quote_currency, fx=fx,
+                         exclude_job=a.inquiry)
+    path = write_trade_draft(d, a.out / f"{a.inquiry}_draft.xlsx")
+    print(f"{path}: {len(d.lines)} lines, total {d.total_aed:,.2f} AED "
+          f"({d.total_aed / d.fx[d.quote_currency]:,.2f} {d.quote_currency}), {len(d.flags)} flags")
+
+
 def _draft_p9(a) -> None:
     """Package 9 draft: GRP items from moulder price x markup, steel items via the package 1 model."""
     import json
@@ -320,11 +358,15 @@ def main(argv: list[str] | None = None) -> None:
     p7.add_argument("--drawings", type=Path, default=Path("data/interim/rfq_drawings_pkg8_drawings.csv"))
     p7.add_argument("--customer")
     p7.add_argument("--out", type=Path, default=Path("outputs/drafts"))
-    p7.add_argument("--package", type=int, default=8, help="8 = BOM-based (default); 1 = size-based enclosures; 7 = windsocks/poles (closest past lines); 9 = GRP/sunshades; 2-5, 10, 11 = item list")
+    p7.add_argument("--package", type=int, default=8, help="8 = BOM-based (default); 1 = size-based enclosures; 7 = windsocks/poles (closest past lines); 9 = GRP/sunshades; 6 = trading (principal quote); 2-5, 10, 11 = item list")
     p7.add_argument("--item", action="append", default=[],
                     help="package 1: one enclosure per --item, e.g. \"SS316L insulated panel 1500 x 800 x 1800 - 6 Nos\"")
     p7.add_argument("--from-offer", action="store_true",
                     help="package 1: take the items from the offer that was sent (back-test only)")
+    p7.add_argument("--principal", type=Path, help="package 6: the principal's quote as CSV "
+                    "(description, qty, uom, price, currency)")
+    p7.add_argument("--quote-currency", default="AED", help="package 6: currency of our quote (AED, USD)")
+    p7.add_argument("--fx", nargs="*", default=[], help="package 6: today's rates to AED, e.g. EUR=4.05")
     p7.add_argument("--from-costing", action="store_true",
                     help="packages 2-5: take the item list from the past costing's BOQ (back-test only)")
     p7.add_argument("--from-rfq", action="store_true",
@@ -335,6 +377,9 @@ def main(argv: list[str] | None = None) -> None:
         return
     if a.cmd == "draft" and a.package == 7:
         _draft_p7(a)
+        return
+    if a.cmd == "draft" and a.package == 6:
+        _draft_p6(a)
         return
     if a.cmd == "draft" and a.package == 9:
         _draft_p9(a)

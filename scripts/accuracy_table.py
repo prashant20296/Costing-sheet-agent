@@ -84,6 +84,15 @@ for js in (IN / "backtest_pkg2-5_jobs.csv", IN / "backtest_pkg10-11_jobs.csv"):
             note=f"job gap = draft vs our own costing total (input = its BOQ); item column = material total gap; "
                  f"vs offer on the {len(o)} jobs whose tab is the offer: "
                  + (f"{o.median():.1f} %" if len(o) else "n/a"))
+j6 = IN / "backtest_pkg6_jobs.csv"
+if j6.is_file():
+    j = pd.read_csv(j6, dtype={"inquiry_id": str})
+    g = j["gap_pct"].abs()
+    rows[6].update(generator="principal's quote x FX x uplift (landing + markup) of past trading jobs",
+                   jobs_tested=len(g), median_gap_job_pct=round(g.median(), 1),
+                   within_20_job=f"{(g <= 20).mean():.0%}",
+                   note="input = principal prices on the past sheet; yardstick = that sheet's quoted prices; "
+                        "without a principal quote P6 is not priced (past lists mix currencies and units)")
 T = pd.DataFrame(rows.values()).sort_values("inquiries", ascending=False)
 T["updated"] = date.today().isoformat()
 T.to_csv(IN / "accuracy_by_package.csv", index=False)
