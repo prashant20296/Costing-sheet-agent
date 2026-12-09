@@ -13,7 +13,7 @@ from statistics import median
 import pandas as pd
 
 sys.path.insert(0, "src")
-from costing_agent.item_rates import load_library  # noqa: E402
+from costing_agent.item_rates import kind_of, load_library, per_set_weight  # noqa: E402
 from costing_agent.skids import load_job_ratios, make_skid_draft  # noqa: E402
 
 DIRS = [Path(f"data/interim/packages/pkg{p}/batch") for p in (2, 3, 4, 5)]
@@ -29,7 +29,10 @@ for j in jobs.itertuples():
         continue
     need = []
     for r in b.itertuples():
-        kg = r.total_weight_kg if r.total_weight_kg == r.total_weight_kg and r.total_weight_kg > 0 else None
+        if kind_of(r.description) == "service":
+            continue                                   # cost item in the BOQ: part of the add-on costs
+        kg = per_set_weight(r.amount, r.total_weight_kg if r.total_weight_kg == r.total_weight_kg else None,
+                            r.sets if r.sets == r.sets else None)
         up = r.unit_price if r.unit_price == r.unit_price and r.unit_price > 0 else None
         count = r.amount / up if up and not kg else (r.qty if r.qty == r.qty else 1)
         need.append({"description": r.description if isinstance(r.description, str) else "", "qty": count,

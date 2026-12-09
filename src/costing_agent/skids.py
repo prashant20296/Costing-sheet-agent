@@ -5,6 +5,9 @@
   3. every other cost category (fabrication, NDT, painting, FAT, transport ...) and the margin as a ratio
      to the material total: median of the k past jobs (packages 2-5) whose item list reads most alike.
      The total is 3-5x the BOQ material, so this choice weighs most.
+     When most of the material value carries a weight (steel skids, P2), the add-on costs go per kg of the
+     same kind of past jobs instead: labour follows weight, and a ratio to material would make stainless
+     jobs look cheap to build (P2 back-test: 15.4 % per kg vs 30.5 % per material AED).
 """
 from __future__ import annotations
 
@@ -16,8 +19,9 @@ from statistics import median
 import pandas as pd
 
 from .enclosure import text_similarity
-from .item_rates import PricedLine, price_one
+from .item_rates import PricedLine, kind_of, per_set_weight, price_one
 
+WEIGHED_SHARE = 0.7   # back-test sweep: 0.5 32.6 %, 0.7 32.0 %, 0.85 37.5 %, 0.95 39.0 % (all P2-P5)
 K_JOBS = 3          # back-test of the total/material ratio: item-list wording k=3 21.6 %, package median 30 %, size 30 %
 
 
@@ -36,15 +40,27 @@ def load_job_ratios(batch_dirs) -> pd.DataFrame:
                 continue
             b, c = pd.read_csv(boq_f), pd.read_csv(cl_f)
             b, c = b[b["sheet"] == r.best_tab], c[c["sheet"] == r.best_tab]
-            boq = b["amount"].clip(lower=0).sum()
+            svc = b["description"].map(lambda t: kind_of(t) == "service")
+            boq = b.loc[~svc, "amount"].clip(lower=0).sum()       # cost items in the BOQ are not material
+            kg_lines = [per_set_weight(a, k if k == k else None, st if st == st else None)
+                        for a, k, st in zip(b.loc[~svc, "amount"], b.loc[~svc, "total_weight_kg"], b.loc[~svc, "sets"])]
+            kg = sum(x for x in kg_lines if x)
+            weighed = sum(a for a, x in zip(b.loc[~svc, "amount"], kg_lines) if x and a > 0)
+            boq_services = b.loc[svc, "amount"].clip(lower=0).sum()
             if boq <= 0 or not 1.05 <= r.final_total / boq <= 8:      # BOQ is not the material, or misread
                 continue
             c = c[c["amount"] > 0].assign(category=c["category"].astype(object).fillna("other"))
             ratio = (c[c["category"] != "material"].groupby("category")["amount"].sum() / boq).to_dict()
+            if boq_services > 0:
+                ratio["services_in_boq"] = boq_services / boq
+            per_kg = {k: v * boq / kg for k, v in ratio.items()} if kg > 0 else {}
             rows.append({"job": r.inquiry_id, "pkg": bdir.parent.name, "customer": r.customer,
                          "text": " ".join(b["description"].dropna().astype(str)),
                          "material": round(boq, 2), "final_total": r.final_total,
                          "ratio_total": round(r.final_total / boq, 4),
+                         "kg": round(kg, 2), "weighed_share": round(weighed / boq, 3),
+                         "addon_per_kg": round((r.final_total - boq) / kg, 4) if kg > 0 else None,
+                         **{f"k:{k}": round(v, 4) for k, v in per_kg.items()},
                          "offer_total": getattr(r, "offer_total", None),
                          **{f"r:{k}": round(v, 4) for k, v in ratio.items()}})
     return pd.DataFrame(rows)
@@ -55,9 +71,10 @@ class SkidDraft:
     inquiry_id: str
     lines: list
     material: float
-    costs: list                     # (category, ratio, amount, source)
+    costs: list                     # (category, rate, amount, source, basis 'x material' | 'per kg')
     final_total: float
     flags: list = field(default_factory=list)
+    kg: float = 0.0
 
 
 def make_skid_draft(inquiry_id: str, need: list[dict], lib: pd.DataFrame, jobs: pd.DataFrame, pkg: str | None = None,
@@ -73,26 +90,33 @@ def make_skid_draft(inquiry_id: str, need: list[dict], lib: pd.DataFrame, jobs: 
     if unpriced:
         flags.insert(0, f"{unpriced} of {len(lines)} lines not priced: material total is incomplete")
     costs = []
+    kg = round(sum(pl.weight_kg for pl in lines if pl.weight_kg and pl.amount), 2)
+    weighed = sum(pl.amount for pl in lines if pl.weight_kg and pl.amount)
+    query = " ".join(str(n.get("description") or "") for n in need)
+    by_kg = material > 0 and kg > 0 and weighed / material > WEIGHED_SHARE
+    if by_kg:   # mostly steel: labour, painting ... follow the weight, not the material price (SS vs CS)
+        pool = pool[(pool["weighed_share"] > WEIGHED_SHARE) & (pool["kg"] > 0)]
     if material > 0 and len(pool):
-        query = " ".join(str(n.get("description") or "") for n in need)
         sim = pd.Series(text_similarity(query, list(pool["text"])), index=pool.index)
         near = pool.assign(sim=sim.round(3)).nlargest(K_JOBS, "sim")
         names = ", ".join(f"{r.job} ({r.pkg[3:]})" for r in near.itertuples())
         if near["sim"].max() < 0.3:
             flags.append("no past job with a similar item list: add-on costs are rough")
-        for col in [c for c in near.columns if c.startswith("r:")]:
+        prefix, base, basis = ("k:", kg, "per kg") if by_kg else ("r:", material, "x material")
+        for col in [c for c in near.columns if c.startswith(prefix)]:
             v = float(median(near[col].fillna(0)))
             if v > 0:
-                costs.append((col[2:], round(v, 4), round(material * v, 2),
-                              f"median ratio to material of the {len(near)} past jobs with the most similar "
-                              f"item list ({names})"))
-        target = material * float(median(near["ratio_total"]))
-        built = material + sum(c[2] for c in costs)
-        if built > 0 and abs(built / target - 1) > 0.02:   # category medians do not add up to the median total
-            f = (target - material) / (built - material) if built > material else 1.0
-            costs = [(c, round(r * f, 4), round(a * f, 2), s + f"; scaled x{f:.2f} to their median total/material")
-                     for c, r, a, s in costs]
+                costs.append((col[2:], round(v, 4), round(base * v, 2),
+                              f"median {'AED/kg' if by_kg else 'ratio to material'} of the {len(near)} past jobs "
+                              f"with the most similar item list ({names})", basis))
+        addon = (kg * float(median(near["addon_per_kg"])) if by_kg
+                 else material * (float(median(near["ratio_total"])) - 1))
+        built = sum(c[2] for c in costs)
+        if built > 0 and addon > 0 and abs(built / addon - 1) > 0.02:   # medians per category do not add up
+            f = addon / built
+            costs = [(c, round(r * f, 4), round(a * f, 2), s + f"; scaled x{f:.2f} to their median add-on", b)
+                     for c, r, a, s, b in costs]
     else:
         flags.append("no material total or no past jobs: only the item prices are given")
     total = round(material + sum(c[2] for c in costs), 2)
-    return SkidDraft(inquiry_id, lines, material, costs, total, flags)
+    return SkidDraft(inquiry_id, lines, material, costs, total, flags, kg)

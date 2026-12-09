@@ -24,6 +24,9 @@ import pandas as pd
 from .enclosure import text_similarity
 
 KINDS = [
+    # cost items that some estimators write into the BOQ: they belong to the add-on costs, not material
+    ("service", r"^\s*(\d+\s*%\s*)?(ndt|rt|mpi|dpt|pmi|painting|fabrication|manhours?|labou?r|testing|hydro\s*test|"
+                r"fat\b|transport|handling|packing|inspection|tpi|blasting|galvani[sz]ing|engineering|design)\b"),
     ("gasket", r"gasket"),
     ("bolt", r"stud\s*bolt|\bbolt|\bnut\b|washer"),
     ("blind", r"blind|spectacle|spade"),
@@ -46,6 +49,18 @@ KINDS = [
     ("support", r"u[- ]?bolt|clamp|support|shoe|guide"),
 ]
 STEEL_KINDS = {"plate", "section", "grating"}
+WEIGHED_KINDS = STEEL_KINDS | {"other", "support"}     # with a weight, a fabricated item is priced per kg
+
+
+def per_set_weight(amount, kg, sets) -> float | None:
+    """Total weight of a line. Some sheets give the weight of one set while the amount covers all sets
+    ('20 Set' tab: 161 kg, 76,608 AED = 20 x 161 kg x 23.75 AED/kg)."""
+    if not (isinstance(kg, (int, float)) and kg > 0):
+        return None
+    if isinstance(sets, (int, float)) and sets > 1 and isinstance(amount, (int, float)):
+        if amount / kg > 120 and 0.5 <= amount / (kg * sets) <= 120:
+            return kg * sets
+    return kg
 
 _FRAC = r"(\d+\s*-\s*\d/\d|\d+\s+\d/\d|\d/\d|\d+(?:\.\d+)?)"
 _INCH = re.compile(_FRAC + r"\s*(?:''|\"|”|“|inch|in\b|nb\b|\bnps\b)", re.I)
@@ -169,16 +184,18 @@ def load_library(batch_dirs) -> pd.DataFrame:
                 if not isinstance(desc, str) or not (isinstance(amount, (int, float)) and amount > 0):
                     continue
                 k = item_key(desc, getattr(r, "material", None))
-                kg = getattr(r, "total_weight_kg", None)
+                if k["kind"] == "service":
+                    continue                     # cost items, not material
                 qty = getattr(r, "qty", None)
                 sets = getattr(r, "sets", None)
+                kg = per_set_weight(amount, getattr(r, "total_weight_kg", None), sets)
                 mat_col = getattr(r, "material", None)
                 rec = {"job": f.parent.name, "pkg": Path(bdir).parent.name, "description": desc,
                        "material": mat_col if isinstance(mat_col, str) else None,
                        "qty": qty if isinstance(qty, (int, float)) else None, "kg": kg if isinstance(kg, (int, float)) else None,
                        "amount": amount,
                        "uom": _uom(getattr(r, "uom", None)), **k, "per_kg": None, "unit_price": None}
-                if k["kind"] in STEEL_KINDS and isinstance(kg, (int, float)) and kg > 0:
+                if k["kind"] in WEIGHED_KINDS and isinstance(kg, (int, float)) and kg > 0:
                     rate = amount / kg
                     if 0.5 <= rate <= 120:
                         rec["per_kg"] = rate
@@ -214,14 +231,21 @@ def price_one(desc: str, qty: float, uom, lib: pd.DataFrame, material=None, weig
     key = item_key(desc, material)
     pl = PricedLine(str(desc), qty or 0, _uom(uom), key, weight_kg)
     pool = lib[lib["job"] != exclude] if exclude else lib
-    if key["kind"] in STEEL_KINDS and weight_kg:
-        s = pool[pool["per_kg"].notna() & pool["mat"].eq(key["mat"])]
+    if key["kind"] == "service":
+        pl.flags.append("cost item, not material: covered by the add-on costs")
+        return pl
+    if key["kind"] in WEIGHED_KINDS and weight_kg:
+        steel = key["kind"] in STEEL_KINDS            # plain steel vs fabricated items (trays, ladders, lugs)
+        same_group = pool["kind"].isin(STEEL_KINDS) if steel else ~pool["kind"].isin(STEEL_KINDS)
+        s = pool[pool["per_kg"].notna() & same_group & pool["mat"].eq(key["mat"])]
+        if len(s) < 5:
+            s = pool[pool["per_kg"].notna() & same_group]
         if len(s) < 5:
             s = pool[pool["per_kg"].notna()]
         if len(s):
             rate = float(median(s["per_kg"]))
             pl.unit_price, pl.amount, pl.how = rate, round(rate * weight_kg, 2), "AED/kg"
-            pl.refs = [f"median AED/kg of {len(s)} past {key['mat']} steel lines"]
+            pl.refs = [f"median AED/kg of {len(s)} past {key['mat']} {'steel' if steel else 'fabricated item'} lines"]
             return pl
     p = pool[pool["unit_price"].notna()]
     if key["kind"] in STEEL_KINDS:

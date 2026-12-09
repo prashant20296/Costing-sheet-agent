@@ -51,3 +51,23 @@ def test_skid_draft_adds_ratios_from_similar_jobs():
     d = make_skid_draft("x", [{"description": "Flange 3'' sch40 #150 WNRF", "qty": 10, "uom": "Nos."}], _lib(), jobs)
     assert d.material == 850 and d.final_total == pytest.approx(3400)
     assert {c[0] for c in d.costs} == {"fabrication_labour", "margin"}
+
+
+def test_services_and_per_set_weight():
+    from costing_agent.item_rates import kind_of, per_set_weight
+    assert kind_of("NDT") == "service" and kind_of("10% DPT") == "service" and kind_of("Painting") == "service"
+    assert kind_of("Paint brush holder") != "service" and kind_of("Pipe 2'' sch40") == "pipe"
+    assert per_set_weight(76608, 161.28, 20) == pytest.approx(3225.6)      # weight of one set, amount of 20
+    assert per_set_weight(3000, 1000, 20) == 1000                           # already the total
+    p = price_one("NDT", 3500, None, _lib())
+    assert p.unit_price is None and "add-on" in p.flags[0]
+
+
+def test_skid_add_ons_per_kg_for_steel_item_lists():
+    lib = _lib()
+    jobs = pd.DataFrame([{"job": j, "pkg": "pkg2", "text": "Plate 6 mm thick", "material": 3000, "final_total": 12000,
+                          "ratio_total": 4.0, "kg": 1000, "weighed_share": 1.0, "addon_per_kg": 9.0,
+                          "r:fabrication_labour": 3.0, "k:fabrication_labour": 9.0} for j in ("a", "b")])
+    d = make_skid_draft("x", [{"description": "Plate 6 mm thick", "qty": 1, "uom": "M2", "weight_kg": 500}], lib, jobs)
+    assert d.material == pytest.approx(500 * 3.1) and d.kg == 500
+    assert d.costs[0][4] == "per kg" and d.costs[0][2] == pytest.approx(500 * 9.0)

@@ -136,19 +136,22 @@ def write_skid_draft(d, path: str | Path) -> Path:
     mrow = last + 1
     ws.cell(mrow, 10, "Material total").font = BOLD
     ws.cell(mrow, 11, f"=SUM(K{first}:K{last})").font = BOLD
+    ws.cell(mrow, 8, "Total kg").font = BOLD
+    ws.cell(mrow, 9, f'=SUMIF(L{first}:L{last},"AED/kg",I{first}:I{last})').font = BOLD
+    by_kg = any(c[4] == "per kg" for c in d.costs)
     r = mrow + 3
-    for c, h in enumerate(["Cost item", "Ratio to material", "Amount (AED)", "Source"], 1):
+    for c, h in enumerate(["Cost item", "AED per kg" if by_kg else "Ratio to material", "Amount (AED)", "Source"], 1):
         cell = ws.cell(r, c, h)
         cell.font, cell.fill = BOLD, HEAD
     top = r + 1
     r += 1
     ws.cell(r, 1, "Material (item list)")
     ws.cell(r, 3, f"=K{mrow}")
-    for cat, ratio, _amount, source in d.costs:
+    for cat, rate, _amount, source, basis in d.costs:
         r += 1
         ws.cell(r, 1, cat.replace("_", " ").capitalize())
-        ws.cell(r, 2, ratio)
-        ws.cell(r, 3, f"=K{mrow}*B{r}")
+        ws.cell(r, 2, rate)
+        ws.cell(r, 3, f"=I{mrow}*B{r}" if basis == "per kg" else f"=K{mrow}*B{r}")
         ws.cell(r, 4, source)
     r += 1
     ws.cell(r, 1, "TOTAL PRICE (draft)").font = BOLD
