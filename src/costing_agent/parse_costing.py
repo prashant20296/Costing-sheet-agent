@@ -41,6 +41,10 @@ HEADER_ROLES = [
 
 # extended reading (fallback only): newer template names ('MOC', 'Total Qy.')
 EXTENDED_ROLES = [("total_qty", r"total\s*qt?y"), ("material", r"^moc$")]
+# items-only pass (extended="items"): tank template (P10) 'Qty | Unit | U.Wt. | Wt.(Kg) | Remarks | Unit cost'.
+# Only ever adds items to a sheet whose totals the other readings found (they changed priced lists otherwise).
+ITEM_ROLES = [("unit_weight", r"^u\.?\s*wt"), ("total_weight", r"^wt\.?\s*\(?\s*kgs?\)?$|^total\s*wt"),
+                  ("unit_price", r"^unit\s*cost"), ("amount", r"^total\s*cost$"), ("remarks", r"^remarks?$")]
 
 
 def map_header(row: Row, extended: bool = False) -> dict[int, str]:
@@ -49,7 +53,7 @@ def map_header(row: Row, extended: bool = False) -> dict[int, str]:
         if not c.is_text:
             continue
         t = re.sub(r"\s+", " ", c.text.lower()).strip()
-        for role, pat in HEADER_ROLES + (EXTENDED_ROLES if extended else []):
+        for role, pat in HEADER_ROLES + (EXTENDED_ROLES if extended else []) + (ITEM_ROLES if extended == "items" else []):
             if re.search(pat, t) and role not in roles.values():
                 roles[col] = role
                 break
@@ -108,10 +112,29 @@ def _headerless_part(row: Row, inv: dict[str, int]) -> str | None:
     s = str(int(c.value)) if c.is_num else c.text
     return s if _PART_NO.fullmatch(s) else None
 
-def _parse_boq_row(sheet: str, row: Row, inv: dict[str, int]) -> BOQLine | None:
+_PER_KG_ITEM = re.compile(r"\bplate|\bsheet\b|angle|channel|\bshs\b|\brhs\b|beam|\bflat\b|\bupn|\bipe\b|"
+                          r"\bhea\b|\bheb\b|\bpfc\b|lifting\s*lug|grating|round\s*bar", re.I)
+
+
+def _parse_boq_row(sheet: str, row: Row, inv: dict[str, int], extended: bool = False) -> BOQLine | None:
     tw, amt, tq = _num(row, inv.get("total_weight")), _num(row, inv.get("amount")), _num(row, inv.get("total_qty"))
     if tw is None and amt is None and tq is None:
-        return None
+        up, qty = _num(row, inv.get("unit_price")), _num(row, inv.get("qty"))
+        if not (extended and "amount" not in inv and up and qty):
+            return None
+    if extended and amt is None and "amount" not in inv:
+        # no amount column (tank template): steel at 'Unit cost' per kg of its weight, other items per piece
+        up, qty = _num(row, inv.get("unit_price")), _num(row, inv.get("qty"))
+        desc = _txt(row, inv.get("description")) or " ".join(c.text for c in row.values() if c.is_text)
+        if up and tw and _PER_KG_ITEM.search(desc) and up <= 60:
+            amt = up * tw
+        elif up and qty:
+            amt = up * qty
+    desc_txt = _txt(row, inv.get("description"))
+    if extended and desc_txt is None and inv.get("description"):
+        # merged header cells: the words sit left of the 'Item description' title, after the item number
+        lo, hi = inv.get("item_no", 0), inv.get("material", inv["description"] + 3)
+        desc_txt = next((row[c].text for c in sorted(row) if lo < c < hi and row[c].is_text), None)
     first = next(iter(row.values()))
     item_no = _txt(row, inv.get("item_no"))
     if item_no is None and inv.get("item_no") and row.get(inv["item_no"]) is not None and row[inv["item_no"]].is_num:
@@ -120,7 +143,7 @@ def _parse_boq_row(sheet: str, row: Row, inv: dict[str, int]) -> BOQLine | None:
         sheet=sheet, row=first.row, item_no=item_no,
         part_no=(str(int(_num(row, inv["part"]))) if inv.get("part") and _num(row, inv.get("part")) is not None
                  else _txt(row, inv.get("part"))) or _headerless_part(row, inv),
-        description=_txt(row, inv.get("description")), material=_txt(row, inv.get("material")),
+        description=desc_txt, material=_txt(row, inv.get("material")),
         length=_num(row, inv.get("length")), width=_num(row, inv.get("width")),
         nos=_num(row, inv.get("nos")), qty=_num(row, inv.get("qty")), uom=_txt(row, inv.get("uom")),
         sets=_num(row, inv.get("sets")), total_qty=tq,
@@ -201,12 +224,15 @@ def parse_list_sheet(sheet: str, rows: list[Row], extended: bool = False) -> Sce
                 }
                 continue
             else:
-                line = _parse_boq_row(sheet, row, inv)
+                line = _parse_boq_row(sheet, row, inv, extended=extended == "items")
                 if line:
                     sc.boq.append(line)
                     continue
                 if not implicit:
                     continue
+                if extended == "items" and not sc.boq and (lab is None or classify_label(lab.text) is None
+                                   or not any(c.is_num and c.col in roles for c in row.values())):
+                    continue      # 'A) Material', 'ID: 750 D x 1200 H' above the items: headings, not the build-up
             state = ("cost_implicit", implicit)   # build-up right under the items, no header row
             inv = _inv(implicit)
             kind = "cost_implicit"
@@ -630,6 +656,11 @@ def parse_sheet(sheet: str, rows: list[Row]) -> Scenario:
         ext = parse_list_sheet(sheet, rows, extended=True)
         if [l for l in ext.lines if l.row]:
             sc = ext
+    if not sc.boq and sc.final_total:              # cost build-up read but no item list (P10 tank template):
+        ext = parse_list_sheet(sheet, rows, extended="items")   # take the items only, totals stay as read
+        if ext.boq and ext.final_total and abs(ext.final_total / sc.final_total - 1) < 0.005:
+            sc.boq = ext.boq
+            sc.warnings.append("item list read with the extended header names (totals from the original reading)")
     if not sc.lines and not sc.boq:
         from .parse_buildup import parse_buildup_sheet     # last resort: the estimator's own working
         sc = parse_buildup_sheet(sheet, rows)

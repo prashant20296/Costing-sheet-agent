@@ -16,11 +16,16 @@ sys.path.insert(0, "src")
 from costing_agent.item_rates import kind_of, load_library, per_set_weight  # noqa: E402
 from costing_agent.skids import load_job_ratios, make_skid_draft  # noqa: E402
 
-DIRS = [Path(f"data/interim/packages/pkg{p}/batch") for p in (2, 3, 4, 5)]
-lib, jobs = load_library(DIRS), load_job_ratios(DIRS)
+# usage: python scripts/backtest_skids.py [TEST_PACKAGES] [LIBRARY_PACKAGES] [ADD_ON_JOB_PACKAGES]
+#        e.g. 10,11 2,3,4,5,10,11 10,11
+TEST = [int(x) for x in (sys.argv[1] if len(sys.argv) > 1 else "2,3,4,5").split(",")]
+LIBP = [int(x) for x in (sys.argv[2] if len(sys.argv) > 2 else "2,3,4,5").split(",")]
+JOBP = [int(x) for x in (sys.argv[3] if len(sys.argv) > 3 else ",".join(map(str, LIBP))).split(",")]  # add-on jobs
+DIRS = [Path(f"data/interim/packages/pkg{p}/batch") for p in LIBP]
+lib, jobs = load_library(DIRS), load_job_ratios([Path(f"data/interim/packages/pkg{p}/batch") for p in JOBP])
 print(len(lib), "library lines;", len(jobs), "jobs with a usable BOQ + total")
 out = []
-for j in jobs.itertuples():
+for j in jobs[jobs["pkg"].isin([f"pkg{p}" for p in TEST])].itertuples():
     bdir = Path(f"data/interim/packages/{j.pkg}/batch")
     s = pd.read_csv(bdir / "batch_summary.csv", dtype={"inquiry_id": str}).set_index("inquiry_id").loc[j.job]
     b = pd.read_csv(next((bdir / j.job).glob("*_boq_lines.csv")))
@@ -48,7 +53,7 @@ for j in jobs.itertuples():
                 "offer_total": offer,
                 "vs_offer_pct": round(100 * (d.final_total / offer - 1), 1) if offer else None})
 J = pd.DataFrame(out)
-J.to_csv("data/interim/backtest_pkg2-5_jobs.csv", index=False)
+J.to_csv(f"data/interim/backtest_pkg{'-'.join(map(str, TEST)) if TEST != [2, 3, 4, 5] else '2-5'}_jobs.csv", index=False)
 for pkg, g in list(J.groupby("pkg")) + [("all", J)]:
     m, c = g["material_gap_pct"].abs(), g["vs_costing_pct"].abs()
     o = g["vs_offer_pct"].dropna().abs()

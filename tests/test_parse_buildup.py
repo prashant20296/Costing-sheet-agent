@@ -100,3 +100,21 @@ def test_priced_list_with_currency_columns_only_as_second_attempt():
     assert [b.description for b in sc.boq] == ["CuNi pipe 2 in", "CuNi elbow 2 in"]
     assert sc.final_total == 2182 and sc.boq[1].unit_price == 95.5
     assert parse_sheet("Offer", _rows(spec)).layout == "priced_boq"
+
+
+def test_tank_template_items_without_amount_column():
+    """P10 tank sheets: 'U.Wt. | Wt.(Kg) | Remarks | Unit cost', no amount; steel per kg, the rest per piece;
+    descriptions left of their (merged) header; a section heading above the items."""
+    spec = {1: {"A": "Sl.No", "D": "Item description", "F": "Materials", "G": "Qty", "H": "Unit", "I": "U.Wt.",
+                "J": "Wt.(Kg)", "K": "Remarks", "L": "Unit cost"},
+            2: {"A": "A)", "B": "Material ", "L": "(AED)", "Q": 3299.1},
+            3: {"A": 1, "B": "Plate 1220 x 2440 x 6 mm", "F": "S275JR", "G": 3, "H": "Nos.", "I": 140.5, "J": 421.5,
+                "K": "Purchase", "L": 3},
+            4: {"A": 2, "B": "Flange 2'' sch160 #150", "F": "S275JR", "G": 20, "H": "Nos", "I": 2, "J": 40,
+                "K": "Purchase", "L": 65},
+            5: {"B": "Material cost", "L": 2564.5},
+            6: {"B": "Manhours", "G": 120, "H": "Hrs", "L": 40, "M": 4800},
+            7: {"B": "Total price", "M": 7364.5}}
+    sc = parse_sheet("Tank", _rows(spec))
+    assert [b.description for b in sc.boq] == ["Plate 1220 x 2440 x 6 mm", "Flange 2'' sch160 #150"]
+    assert sc.boq[0].amount == 3 * 421.5 and sc.boq[1].amount == 20 * 65

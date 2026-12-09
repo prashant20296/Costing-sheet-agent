@@ -69,8 +69,9 @@ if j9.is_file() and i9.is_file():
                    median_gap_item_pct=round(ig.median(), 1),
                    note=f"only {len(ig)} of {len(i)} offer lines priced: GRP items larger than any past tab and "
                         "services are left to the estimator / moulder quote")
-js = IN / "backtest_pkg2-5_jobs.csv"
-if js.is_file():
+for js in (IN / "backtest_pkg2-5_jobs.csv", IN / "backtest_pkg10-11_jobs.csv"):
+    if not js.is_file():
+        continue
     j = pd.read_csv(js, dtype={"inquiry_id": str})
     j["tab_is_offer"] = (j["costing_total"] / j["offer_total"] - 1).abs() <= 0.10
     for p, g in j.groupby("pkg"):

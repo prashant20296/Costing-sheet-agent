@@ -190,6 +190,24 @@ def text_similarity(query: str, texts: list[str]) -> list[float]:
     return [sum(q.get(t, 0) * x for t, x in _vector(d, idf).items()) for d in docs]
 
 
+def similarity_matrix(texts: list[str]):
+    """All-pairs TF-IDF cosine in one pass (same rules as text_similarity); a numpy array n x n."""
+    import numpy as np
+    docs = [_tokens(t) for t in texts]
+    df: dict[str, int] = {}
+    for d in docs:
+        for t in set(d):
+            df[t] = df.get(t, 0) + 1
+    n = len(docs)
+    idf = {t: math.log((1 + n) / (1 + c)) + 1 for t, c in df.items() if c >= 2}
+    vocab = {t: i for i, t in enumerate(idf)}
+    m = np.zeros((n, len(vocab)), dtype=np.float32)
+    for r, d in enumerate(docs):
+        for t, x in _vector(d, idf).items():
+            m[r, vocab[t]] = x
+    return m @ m.T
+
+
 # distance = |log area ratio| + W_TEXT x (1 - text similarity) + W_FAMILY x (other material) + W_TYPE x (other type)
 # W_TEXT 2 and k 5 were the best of a small grid in the leave-one-out back-test (scripts/backtest_p1.py)
 W_TEXT, W_FAMILY, W_TYPE, K = 2.0, 1.0, 0.5, 5

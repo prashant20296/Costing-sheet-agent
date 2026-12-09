@@ -160,6 +160,11 @@ def _draft_p7(a) -> None:
         print(f"  {it.kind} {it.family} {it.height_m} m lit={it.lit} x{it.qty:g}: unit price {it.unit_price}")
 
 
+# which packages' past BOQ lines and jobs price an item list. Back-test vs own costing, P10+P11 jobs:
+# library P10+P11 21.0 %; P2-P5 added 22.9 %; P2-P5 lines with P10/P11 add-ons 22.3 %
+SKID_LIBRARY = {2: (2, 3, 4, 5), 3: (2, 3, 4, 5), 4: (2, 3, 4, 5), 5: (2, 3, 4, 5), 10: (10, 11), 11: (10, 11)}
+
+
 def _draft_skid(a) -> None:
     """Packages 2-5 draft: item list (customer BOM need lines, or a past costing for a back-test) ->
     line prices from the past BOQ library + add-on costs from jobs with the most similar item list."""
@@ -168,7 +173,7 @@ def _draft_skid(a) -> None:
     from .item_rates import load_library
     from .skids import load_job_ratios, make_skid_draft
     root = Path("data/interim/packages")
-    dirs = [root / f"pkg{p}" / "batch" for p in (2, 3, 4, 5)]
+    dirs = [root / f"pkg{p}" / "batch" for p in SKID_LIBRARY[a.package]]
     need: list[dict] = []
     if a.from_costing:
         bdir = root / f"pkg{a.package}" / "batch"
@@ -315,7 +320,7 @@ def main(argv: list[str] | None = None) -> None:
     p7.add_argument("--drawings", type=Path, default=Path("data/interim/rfq_drawings_pkg8_drawings.csv"))
     p7.add_argument("--customer")
     p7.add_argument("--out", type=Path, default=Path("outputs/drafts"))
-    p7.add_argument("--package", type=int, default=8, help="8 = BOM-based (default); 1 = size-based enclosures; 7 = windsocks/poles (closest past lines); 9 = GRP/sunshades")
+    p7.add_argument("--package", type=int, default=8, help="8 = BOM-based (default); 1 = size-based enclosures; 7 = windsocks/poles (closest past lines); 9 = GRP/sunshades; 2-5, 10, 11 = item list")
     p7.add_argument("--item", action="append", default=[],
                     help="package 1: one enclosure per --item, e.g. \"SS316L insulated panel 1500 x 800 x 1800 - 6 Nos\"")
     p7.add_argument("--from-offer", action="store_true",
@@ -334,7 +339,7 @@ def main(argv: list[str] | None = None) -> None:
     if a.cmd == "draft" and a.package == 9:
         _draft_p9(a)
         return
-    if a.cmd == "draft" and a.package in (2, 3, 4, 5):
+    if a.cmd == "draft" and a.package in SKID_LIBRARY:
         _draft_skid(a)
         return
     if a.cmd == "draft":
