@@ -48,6 +48,16 @@ if j1.is_file() and i1.is_file():
                    median_gap_item_pct=round(ic.median(), 1),
                    note="input = offer item wording/size (customer's words); items = offer lines that match "
                         "their own costing tab")
+j7, i7 = IN / "backtest_pkg7_jobs.csv", IN / "backtest_pkg7_items.csv"
+if j7.is_file() and i7.is_file():
+    j, i = pd.read_csv(j7, dtype={"inquiry_id": str}), pd.read_csv(i7, dtype={"inquiry_id": str})
+    g = j["gap_pct"].dropna().abs()
+    ip = i.loc[i["kind"].isin(["windsock", "pole"]), "gap_pct"].dropna().abs()
+    rows[7].update(generator="closest past offer lines (kind, material, lit, height, wording); split from their tabs",
+                   jobs_tested=len(g), median_gap_job_pct=round(g.median(), 1),
+                   within_20_job=f"{(g <= 20).mean():.0%}", items_tested=len(ip),
+                   median_gap_item_pct=round(ip.median(), 1),
+                   note="input = offer wording; items = windsock/pole lines (services, boards are worse)")
 T = pd.DataFrame(rows.values()).sort_values("inquiries", ascending=False)
 T["updated"] = date.today().isoformat()
 T.to_csv(IN / "accuracy_by_package.csv", index=False)

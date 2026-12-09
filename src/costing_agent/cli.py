@@ -134,6 +134,32 @@ def parse_manifest(manifest_csv: Path, out: Path, only: set[str] | None = None) 
     return path
 
 
+def _draft_p7(a) -> None:
+    """Package 7 draft: windsock / pole lines -> closest past offer lines."""
+    import json
+    from .draft_xlsx import write_pole_draft
+    from .poles import item_from_text, load_refs, make_pole_draft
+    batch = a.batch if a.batch != Path("data/interim/packages/pkg8/batch") else Path("data/interim/packages/pkg7/batch")
+    texts: list[tuple[str, float | None]] = []
+    for t in a.item:     # "... - 12 Nos" gives the quantity
+        import re as _re
+        m = _re.search(r"[-–:]\s*(\d{1,4})\s*(?:nos|no\.|units?|sets?|pcs)\b", t, _re.I)
+        texts.append((t, float(m.group(1)) if m else None))
+    if a.from_offer:
+        f = next(iter(sorted((batch / a.inquiry).glob("*.json"))), None)
+        offer = (json.loads(f.read_text(encoding="utf-8")).get("offer") or {}) if f else {}
+        texts += [(ln.get("description") or "", ln.get("qty")) for ln in offer.get("items") or []
+                  if (ln.get("description") or "").strip()]
+    if not texts:
+        raise SystemExit("package 7 needs the items: --item \"Windsock pole 10 m HDG illuminated with winch - 12 Nos\" "
+                         "(repeat per item), or --from-offer for a back-test")
+    d = make_pole_draft(a.inquiry, [item_from_text(t, q) for t, q in texts], load_refs(batch), exclude_job=a.inquiry)
+    path = write_pole_draft(d, a.out / f"{a.inquiry}_draft.xlsx")
+    print(f"{path}: {len(d.items)} lines, draft total {d.final_total:,.2f}, {len(d.flags)} flags")
+    for it in d.items:
+        print(f"  {it.kind} {it.family} {it.height_m} m lit={it.lit} x{it.qty:g}: unit price {it.unit_price}")
+
+
 def _draft_p1(a) -> None:
     """Package 1 draft: enclosure items (type, size, qty, material) -> size-based costing."""
     import json
@@ -223,7 +249,7 @@ def main(argv: list[str] | None = None) -> None:
     p7.add_argument("--drawings", type=Path, default=Path("data/interim/rfq_drawings_pkg8_drawings.csv"))
     p7.add_argument("--customer")
     p7.add_argument("--out", type=Path, default=Path("outputs/drafts"))
-    p7.add_argument("--package", type=int, default=8, help="8 = BOM-based (default); 1 = size-based enclosures")
+    p7.add_argument("--package", type=int, default=8, help="8 = BOM-based (default); 1 = size-based enclosures; 7 = windsocks/poles (closest past lines)")
     p7.add_argument("--item", action="append", default=[],
                     help="package 1: one enclosure per --item, e.g. \"SS316L insulated panel 1500 x 800 x 1800 - 6 Nos\"")
     p7.add_argument("--from-offer", action="store_true",
@@ -233,6 +259,9 @@ def main(argv: list[str] | None = None) -> None:
     a = ap.parse_args(argv)
     if a.cmd == "draft" and a.package == 1:
         _draft_p1(a)
+        return
+    if a.cmd == "draft" and a.package == 7:
+        _draft_p7(a)
         return
     if a.cmd == "draft":
         import pandas as pd
