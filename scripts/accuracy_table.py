@@ -69,6 +69,20 @@ if j9.is_file() and i9.is_file():
                    median_gap_item_pct=round(ig.median(), 1),
                    note=f"only {len(ig)} of {len(i)} offer lines priced: GRP items larger than any past tab and "
                         "services are left to the estimator / moulder quote")
+js = IN / "backtest_pkg2-5_jobs.csv"
+if js.is_file():
+    j = pd.read_csv(js, dtype={"inquiry_id": str})
+    j["tab_is_offer"] = (j["costing_total"] / j["offer_total"] - 1).abs() <= 0.10
+    for p, g in j.groupby("pkg"):
+        c = g["vs_costing_pct"].abs()
+        o = g.loc[g["tab_is_offer"], "vs_offer_pct"].abs()
+        rows[int(p[3:])].update(
+            generator="item list priced from past BOQ lines + add-on ratios of jobs with similar item lists",
+            jobs_tested=len(g), median_gap_job_pct=round(c.median(), 1), within_20_job=f"{(c <= 20).mean():.0%}",
+            items_tested=None, median_gap_item_pct=round(g["material_gap_pct"].abs().median(), 1),
+            note=f"job gap = draft vs our own costing total (input = its BOQ); item column = material total gap; "
+                 f"vs offer on the {len(o)} jobs whose tab is the offer: "
+                 + (f"{o.median():.1f} %" if len(o) else "n/a"))
 T = pd.DataFrame(rows.values()).sort_values("inquiries", ascending=False)
 T["updated"] = date.today().isoformat()
 T.to_csv(IN / "accuracy_by_package.csv", index=False)

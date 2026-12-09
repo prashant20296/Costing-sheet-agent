@@ -1,0 +1,53 @@
+import pandas as pd
+import pytest
+
+from costing_agent.item_rates import item_key, material_family, price_one, size_in
+from costing_agent.skids import make_skid_draft
+
+
+@pytest.mark.parametrize("desc,size", [("Flange 3'' sch 40 #150 WNRF", 3), ('Pipe 1-1/2" sch80', 1.5),
+                                       ("Ball valve 1/2\" 300#", 0.5), ("Stud bolt M24 x 140", None)])
+def test_size(desc, size):
+    assert size_in(desc) == size
+
+
+def test_keys():
+    k = item_key("Flange 3'' sch 40 #150 WNRF")
+    assert (k["kind"], k["sch"], k["rating"], k["mat"]) == ("flange", "40", "150", "carbon")
+    assert item_key("Ball valve 2\" 150# SS316")["sub"] == "ball"
+    assert item_key("Plate 10 mm thick")["sub"] == "10mm"
+    assert item_key("Blind Flange 6'' #150 RF")["kind"] == "blind"
+    assert material_family("ASTM B466, UNS 70600") == "cuni"
+    assert material_family("SS316/316L") == "stainless"
+
+
+def _lib():
+    rows = [("a", "Flange 3'' sch 40 #150 WNRF", "flange", 3.0, "40", "150", "carbon", 80.0, None),
+            ("b", "Flange 3'' sch 40 #150 WNRF", "flange", 3.0, "40", "150", "carbon", 90.0, None),
+            ("c", "Flange 6'' sch 40 #150 WNRF", "flange", 6.0, "40", "150", "carbon", 200.0, None),
+            ("a", "Plate 6 mm thick", "plate", None, None, None, "carbon", None, 3.0),
+            ("b", "Plate 8 mm thick", "plate", None, None, None, "carbon", None, 3.2)]
+    return pd.DataFrame([{"job": j, "pkg": "pkg4", "description": d, "material": None, "uom": "pc", "kind": k,
+                          "sub": None, "size_in": s, "sch": sc, "rating": ra, "mat": m, "unit_price": up,
+                          "per_kg": pk} for j, d, k, s, sc, ra, m, up, pk in rows])
+
+
+def test_price_same_key_nearest_size_and_steel():
+    lib = _lib()
+    p = price_one("Flange 3'' sch40 #150 WNRF", 4, "Nos.", lib)
+    assert p.how == "same key" and p.unit_price == 85 and p.amount == 340
+    q = price_one("Flange 4'' sch40 #150 WNRF", 1, "Nos.", lib)
+    assert q.how == "nearest size" and q.flags
+    s = price_one("Plate 10 mm thick", 1, "M2", lib, weight_kg=100)
+    assert s.how == "AED/kg" and s.amount == pytest.approx(310)
+    assert price_one("Flange 3'' sch40 #150 WNRF", 1, "Nos.", lib, exclude="a").unit_price == 90
+
+
+def test_skid_draft_adds_ratios_from_similar_jobs():
+    jobs = pd.DataFrame([{"job": "a", "pkg": "pkg4", "text": "Flange 3'' Plate", "material": 1000, "final_total": 4000,
+                          "ratio_total": 4.0, "r:fabrication_labour": 2.0, "r:margin": 1.0},
+                         {"job": "b", "pkg": "pkg4", "text": "Flange 3'' Plate", "material": 900, "final_total": 3600,
+                          "ratio_total": 4.0, "r:fabrication_labour": 2.0, "r:margin": 1.0}])
+    d = make_skid_draft("x", [{"description": "Flange 3'' sch40 #150 WNRF", "qty": 10, "uom": "Nos."}], _lib(), jobs)
+    assert d.material == 850 and d.final_total == pytest.approx(3400)
+    assert {c[0] for c in d.costs} == {"fabrication_labour", "margin"}

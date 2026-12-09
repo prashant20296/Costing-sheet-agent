@@ -160,6 +160,48 @@ def _draft_p7(a) -> None:
         print(f"  {it.kind} {it.family} {it.height_m} m lit={it.lit} x{it.qty:g}: unit price {it.unit_price}")
 
 
+def _draft_skid(a) -> None:
+    """Packages 2-5 draft: item list (customer BOM need lines, or a past costing for a back-test) ->
+    line prices from the past BOQ library + add-on costs from jobs with the most similar item list."""
+    import pandas as pd
+    from .draft_xlsx import write_skid_draft
+    from .item_rates import load_library
+    from .skids import load_job_ratios, make_skid_draft
+    root = Path("data/interim/packages")
+    dirs = [root / f"pkg{p}" / "batch" for p in (2, 3, 4, 5)]
+    need: list[dict] = []
+    if a.from_costing:
+        bdir = root / f"pkg{a.package}" / "batch"
+        s = pd.read_csv(bdir / "batch_summary.csv", dtype={"inquiry_id": str}).set_index("inquiry_id").loc[a.inquiry]
+        b = pd.read_csv(next((bdir / a.inquiry).glob("*_boq_lines.csv")))
+        b = b[(b["sheet"] == s["best_tab"]) & (b["amount"] > 0)]
+        for r in b.itertuples():
+            kg = r.total_weight_kg if r.total_weight_kg == r.total_weight_kg and r.total_weight_kg > 0 else None
+            up = r.unit_price if r.unit_price == r.unit_price and r.unit_price > 0 else None
+            need.append({"description": r.description if isinstance(r.description, str) else "",
+                         "qty": r.amount / up if up and not kg else (r.qty if r.qty == r.qty else 1), "uom": r.uom,
+                         "material": r.material if isinstance(r.material, str) else None, "weight_kg": kg})
+    else:
+        if not a.need.is_file():
+            raise SystemExit(f"no need file {a.need}: run scripts/rfq_need.py for this package, or use --from-costing")
+        n = pd.read_csv(a.need, dtype={"inquiry_id": str})
+        n = n[n["inquiry_id"] == a.inquiry]
+        if n.empty:
+            raise SystemExit(f"no customer need lines for {a.inquiry} in {a.need}")
+        for r in n.itertuples():
+            kg = getattr(r, "total_weight_kg", None)
+            need.append({"description": str(r.description or ""), "qty": r.qty if r.qty == r.qty else 1,
+                         "uom": getattr(r, "unit", None),
+                         "material": r.material if isinstance(r.material, str) else None,
+                         "weight_kg": kg if isinstance(kg, float) and kg == kg and kg > 0 else None})
+    d = make_skid_draft(a.inquiry, need, load_library(dirs), load_job_ratios(dirs), pkg=f"pkg{a.package}",
+                        exclude_job=a.inquiry)
+    path = write_skid_draft(d, a.out / f"{a.inquiry}_draft.xlsx")
+    priced = sum(pl.unit_price is not None for pl in d.lines)
+    print(f"{path}: {len(d.lines)} lines ({priced} priced), material {d.material:,.2f}, "
+          f"draft total {d.final_total:,.2f}, {len(d.flags)} flags")
+
+
 def _draft_p9(a) -> None:
     """Package 9 draft: GRP items from moulder price x markup, steel items via the package 1 model."""
     import json
@@ -278,6 +320,8 @@ def main(argv: list[str] | None = None) -> None:
                     help="package 1: one enclosure per --item, e.g. \"SS316L insulated panel 1500 x 800 x 1800 - 6 Nos\"")
     p7.add_argument("--from-offer", action="store_true",
                     help="package 1: take the items from the offer that was sent (back-test only)")
+    p7.add_argument("--from-costing", action="store_true",
+                    help="packages 2-5: take the item list from the past costing's BOQ (back-test only)")
     p7.add_argument("--from-rfq", action="store_true",
                     help="package 1: read enclosure sizes from the customer's PDF/Word text (check the result)")
     a = ap.parse_args(argv)
@@ -289,6 +333,9 @@ def main(argv: list[str] | None = None) -> None:
         return
     if a.cmd == "draft" and a.package == 9:
         _draft_p9(a)
+        return
+    if a.cmd == "draft" and a.package in (2, 3, 4, 5):
+        _draft_skid(a)
         return
     if a.cmd == "draft":
         import pandas as pd
