@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from costing_agent.curation import load_curation, no_offer_yardstick
 from costing_agent.draft_xlsx import write_draft
 from costing_agent.generator import _one, load_history, load_job_profiles, make_draft
 
@@ -18,6 +19,7 @@ LIB = Path(sys.argv[3] if len(sys.argv) > 3 else "data/interim/part_library_pkg8
 need = pd.read_csv(NEED, dtype={"part_no": str, "inquiry_id": str})
 library = pd.read_csv(LIB, dtype={"part_no": str})
 summary = pd.read_csv(BATCH / "batch_summary.csv", dtype={"inquiry_id": str}).set_index("inquiry_id")
+NO_OFFER = no_offer_yardstick(load_curation())      # offer is not this job's measure: compare with the costing
 profiles = load_job_profiles(BATCH)
 DRW = Path("data/interim/rfq_drawings_pkg8_drawings.csv")
 drawings = pd.read_csv(DRW, dtype={"inquiry_id": str}) if DRW.is_file() else pd.DataFrame(columns=["inquiry_id"])
@@ -68,7 +70,9 @@ for inq, g in need.groupby("inquiry_id"):
                  "kg_err_pct": round((d.total_kg / s["weight_kg"] - 1) * 100, 1) if rate_act and d.total_kg else None,
                  "offer_total": s["offer_total"],
                  "vs_offer_pct": round((d.final_total / s["offer_total"] - 1) * 100, 1)
-                 if s["offer_total"] and s["offer_total"] > 0 and d.final_total else None,
+                 if s["offer_total"] and s["offer_total"] > 0 and d.final_total and inq not in NO_OFFER else None,
+                 "vs_costing_pct": round((d.final_total / s["final_total"] - 1) * 100, 1)
+                 if s["final_total"] and s["final_total"] > 0 and d.final_total else None,
                  "weight_cover_pct": round(100 * sum(1 for i in d.items if i.unit_kg or i.bought_out or i.info) / max(len(d.items), 1)),
                  "flags": len(d.flags), "compared_with": next((f for f in d.flags if f.startswith("cost profile")), "")[34:90]})
 

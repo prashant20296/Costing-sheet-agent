@@ -33,8 +33,13 @@ note = "Offer in the folder belongs to 11413"
 
 [[issue]]
 inquiry = "12667"
-action = "exclude"
-note = "Offer in the folder belongs to 12408"
+action = "no_offer_yardstick"
+note = "Offer total equals 12408's (2,071,690): same requirement or a filing mistake; the two costings differ. Prashant 10 Dec: the costing sheet is the target, keep it for training"
+
+[[issue]]
+inquiry = "12408"
+action = "no_offer_yardstick"
+note = "Offer total equals 12667's (2,071,690); see 12667"
 
 [[issue]]
 inquiry = "12072"

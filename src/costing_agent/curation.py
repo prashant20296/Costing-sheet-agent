@@ -4,7 +4,9 @@ from __future__ import annotations
 import tomllib
 from pathlib import Path
 
-ACTIONS = {"exclude", "drop_band", "manual", "note"}
+ACTIONS = {"exclude", "drop_band", "manual", "note", "no_offer_yardstick"}
+# no_offer_yardstick = the costing is good training data, but the offer in the folder is not this job's
+#                      measure (back-tests compare with the costing total instead)
 
 
 def load_curation(path: str | Path = "curation.toml") -> dict[str, list[dict]]:
@@ -32,3 +34,7 @@ def part_overrides(path: str | Path = "curation.toml") -> dict[str, dict]:
             raise ValueError(f"part override needs part_no and a note: {p}")
         out[str(p["part_no"])] = p
     return out
+
+
+def no_offer_yardstick(cur: dict[str, list[dict]]) -> set[str]:
+    return {i for i, issues in cur.items() if any(x["action"] == "no_offer_yardstick" for x in issues)}
