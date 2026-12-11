@@ -7,6 +7,7 @@ dependencies = ["openpyxl", "python-docx", "pdfplumber", "pymupdf"]
 
 [project.optional-dependencies]
 sharepoint = ["msal", "requests"]
+ocr = ["rapidocr_onnxruntime"]      # local OCR of scanned drawings (Apache-2.0); used only with --ocr
 
 [tool.setuptools.packages.find]
 where = ["src"]

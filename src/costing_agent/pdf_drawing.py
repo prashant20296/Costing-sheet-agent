@@ -37,6 +37,10 @@ class DrawingInfo:
     finishes: str = ""
     thk_notes: str = ""
     flags: list = field(default_factory=list)
+    ocr_pages: int = 0             # scanned pages read with local OCR
+    ocr_words: int = 0
+    ocr_conf: float | None = None  # mean OCR confidence (last page)
+    ocr_text: list = field(default_factory=list)
 
 
 def _text_lines(words: list[dict], tol: float = 2.5) -> list[list[dict]]:
@@ -183,7 +187,9 @@ def tables_from_words(words: list[dict]) -> list[list[tuple]]:
     return tables
 
 
-def read_drawing(path: Path, file_label: str | None = None, max_pages: int = 60) -> tuple[DrawingInfo, list[NeedLine]]:
+def read_drawing(path: Path, file_label: str | None = None, max_pages: int = 60,
+                 ocr: bool = False) -> tuple[DrawingInfo, list[NeedLine]]:
+    """ocr=True: scanned pages are read with local OCR (ocr.py) instead of only being counted."""
     import pymupdf          # ~50x faster than pdfplumber at word extraction on dense CAD drawings
     label = file_label or Path(path).name
     info, lines = DrawingInfo(file=label), []
@@ -196,10 +202,22 @@ def read_drawing(path: Path, file_label: str | None = None, max_pages: int = 60)
             words = [{"text": t, "x0": x0, "x1": x1, "top": y0, "bottom": y1}
                      for x0, y0, x1, y1, t, *_ in page.get_text("words")]
             if len(words) < 20:
-                if page.get_images():
-                    info.scan_pages += 1
-                continue
-            info.text_pages += 1
+                if not page.get_images():
+                    continue
+                info.scan_pages += 1
+                if not ocr:
+                    continue
+                from .ocr import page_words
+                words, conf = page_words(page)
+                info.ocr_pages += 1
+                info.ocr_words += len(words)
+                if conf:
+                    info.ocr_conf = round(conf, 3)
+                if len(words) < 20:
+                    continue
+                info.ocr_text.append(" ".join(w["text"] for w in words))
+            else:
+                info.text_pages += 1
             text = " ".join(w["text"] for w in words)
             for m in GRADE.finditer(text):
                 k = re.sub(r"\s+", "", m.group(0)).upper()
@@ -207,7 +225,7 @@ def read_drawing(path: Path, file_label: str | None = None, max_pages: int = 60)
             for m in FINISH.finditer(text):
                 k = m.group(0).lower()
                 finishes[k] = finishes.get(k, 0) + 1
-            for m in NOTE_THK.finditer(page.get_text() or ""):
+            for m in NOTE_THK.finditer(text if info.ocr_text and text == info.ocr_text[-1] else page.get_text() or ""):
                 notes.add(re.sub(r"\s+", " ", m.group(0)).strip()[:120])
             for t_i, table in enumerate(tables_from_words(words), 1):
                 got = read_rows(table, label, f"p{n} table{t_i}")
@@ -217,6 +235,6 @@ def read_drawing(path: Path, file_label: str | None = None, max_pages: int = 60)
     info.lines = len(lines)
     top = lambda d: " | ".join(k for k, _ in sorted(d.items(), key=lambda kv: -kv[1])[:4])
     info.grades, info.finishes, info.thk_notes = top(grades), top(finishes), " | ".join(sorted(notes)[:4])
-    if info.scan_pages and not info.text_pages:
+    if info.scan_pages and not info.text_pages and not info.ocr_pages:
         info.flags.append("scanned: needs OCR / AI vision")
     return info, lines
