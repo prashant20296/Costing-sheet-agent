@@ -21,6 +21,13 @@ GRADE = re.compile(r"\b(S235\w*|S275\w*|S355\w*|1\.00\d\d|SS\s?3(?:04|16)L?|A(?:
                    r"A106\w*|A53\w*|60[68]\d[- ]?T\d|GRP|HDPE)\b", re.I)
 FINISH = re.compile(r"hot[- ]?dip(ped)?\s*galvani[sz]\w*|\bHDG\b|galvani[sz]\w*|powder\s*coat\w*|paint\w*|"
                     r"zinc\s*(rich|plated)|epoxy", re.I)
+# material the customer supplies (UEM fabricates only): 'free issue', 'supplied by client', 'fabrication only'
+# (the sentence must be about material: 'information supplied by the COMPANY' is not)
+_NOT_US = r"(?!(the\s+)?(vendor|contractor|supplier|subcontractor|manufacturer|fabricator|bidder|seller|same|us\b|uem))"
+SUPPLY = re.compile(r"material[^.;]{0,60}?(free[- ]?issued?|(supplied|provided|furnished|issued)\s+by\s+"
+                    + _NOT_US + r"(the\s+)?[a-z]{2,12}\b)|free[- ]?issued?\s+(\w+\s+){0,2}material|"
+                    r"(client|customer|owner|purchaser)[- ](supplied|provided|furnished)\s+(\w+\s+){0,2}material|"
+                    r"labou?r\s+only|fabrication\s+only|without\s+material|excluding\s+(raw\s+)?material", re.I)
 TITLE = re.compile(r"bill\s*of\s*material|parts?\s*list|material\s*list|cutting\s*list|schedule|^bom$", re.I)
 NOTE_THK = re.compile(r"(all|unless[^.]{0,40}?)[^.\n]{0,60}?\b(\d{1,2}(?:\.\d)?)\s*mm\s*(thk|thick)", re.I)
 
@@ -296,14 +303,14 @@ def read_drawing(path: Path, file_label: str | None = None, max_pages: int = 60,
 
 def spec_finish_lines(path: Path, max_pages: int = 80) -> list[str]:
     """Sentences of a customer text PDF (spec, data sheet, RFQ letter) that name a finish
-    ('The support structure shall be hot dipped galvanized according to ... Painting and Coating ...').
-    Only the text layer: scanned pages give nothing here."""
+    ('The support structure shall be hot dipped galvanized according to ... Painting and Coating ...'),
+    or say the customer supplies the material ('free issue material'). Only the text layer: scans give nothing."""
     import pymupdf
     out = []
     with pymupdf.open(path) as doc:
         for page in list(doc)[:max_pages]:
             text = re.sub(r"\s+", " ", page.get_text())
             for sent in re.split(r"(?<=[.;:])\s+(?=[A-Z0-9])", text):
-                if FINISH.search(sent):
+                if FINISH.search(sent) or SUPPLY.search(sent):
                     out.append(sent.strip()[:300])
     return out

@@ -392,7 +392,7 @@ def main(argv: list[str] | None = None) -> None:
     if a.cmd == "draft":
         import pandas as pd
         from .draft_xlsx import write_draft
-        from .generator import load_history, load_job_profiles, make_draft
+        from .generator import material_by_job, load_history, load_job_profiles, make_draft
         need = pd.read_csv(a.need, dtype={"part_no": str, "inquiry_id": str})
         need = need[need["inquiry_id"] == a.inquiry]
         if need.empty:
@@ -403,7 +403,8 @@ def main(argv: list[str] | None = None) -> None:
             sp = pd.read_csv(a.spec_finish, dtype={"inquiry_id": str})
             texts += list(sp.loc[sp["inquiry_id"] == a.inquiry, "sentence"].dropna())
         d = make_draft(a.inquiry, need, pd.read_csv(a.library, dtype={"part_no": str}), load_history(a.batch),
-                       profiles=load_job_profiles(a.batch), customer=a.customer, rfq_texts=texts)
+                       profiles=load_job_profiles(a.batch), customer=a.customer, rfq_texts=texts,
+                       material_jobs=material_by_job(a.batch))
         path = write_draft(d, a.out / f"{a.inquiry}_draft.xlsx")
         print(f"{path}: {len(d.items)} lines, {d.total_kg:,.0f} kg, draft total {d.final_total:,.2f}, {len(d.flags)} flags")
         return

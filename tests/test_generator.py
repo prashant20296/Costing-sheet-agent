@@ -107,3 +107,20 @@ def test_ch_channel_with_misread_length_uses_the_customer_piece_weight():
     (it,) = build_items(need, LIB, DEFAULTS)
     assert it.unit_kg == 26.55 and it.source == "unit weight given in customer BOM"
     assert any("customer weight used" in f for f in it.flags)
+
+
+def test_customer_material_evidence():
+    from costing_agent.generator import customer_material_evidence
+    mj = {"100": ("LEWA", False), "101": ("LEWA", False), "102": ("LEWA", True), "103": ("LEWA", True),
+          "200": ("TSS4U", False), "201": ("TSS4U", True), "202": ("TSS4U", True), "3": ("X", True), "4": ("X", True)}
+    # RFQ wording
+    why = customer_material_evidence(["All the Structural Raw materials will be free issued to vendor."], {}, "X", ["1"])
+    assert len(why) == 1 and "free issued" in why[0]
+    assert customer_material_evidence(["Material shall be supplied by the vendor."], {}, "X", ["1"]) == []
+    # customer history: 2 of 3 other LEWA jobs (the job itself left out)
+    assert customer_material_evidence([], mj, "lewa", ["3", "4"], exclude="102") == [
+        "2 of 3 past lewa jobs priced without material: 100, 101"]
+    # one TSS4U job out of three: no sign
+    assert customer_material_evidence([], mj, "TSS4U", ["3", "4"]) == []
+    # half of the comparable jobs
+    assert "2 of 4 comparable jobs" in customer_material_evidence([], mj, None, ["100", "200", "3", "4"])[0]

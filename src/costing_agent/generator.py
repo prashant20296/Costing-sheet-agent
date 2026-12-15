@@ -369,7 +369,7 @@ class Draft:
 def make_draft(inquiry_id: str, need: pd.DataFrame, library: pd.DataFrame, history: History,
                rules: dict | None = None, exclude_job: str | None = None, finish: str = "HDG",
                profiles: dict | None = None, customer: str | None = None,
-               rfq_texts: list | None = None) -> Draft:
+               rfq_texts: list | None = None, material_jobs: dict | None = None) -> Draft:
     """With past job profiles, costs follow the most comparable jobs; without, package-wide medians."""
     rules = rules or load_rules()
     default_family = rfq_material(need)
@@ -384,6 +384,13 @@ def make_draft(inquiry_id: str, need: pd.DataFrame, library: pd.DataFrame, histo
             if "painting" not in finish:
                 finish.pop("painting", None)
         costs = build_costs_from_jobs(items, history, profiles, jobs, why, finish)
+        why_free = customer_material_evidence(texts, material_jobs or {}, customer, jobs, exclude_job)
+        if why_free:
+            mat = [c for c in costs if c.category == "material"]
+            amount = sum(c.amount or 0 for c in mat)
+            for c in mat:
+                c.flags.append("material may be customer-supplied (" + "; ".join(why_free)
+                               + f"): if so, remove the material lines (AED {amount:,.0f})")
     else:
         costs = build_costs(items, history, finish)
     flags = [f"line {i.line} {i.part_no or i.description}: {f}" for i in items for f in i.flags]
@@ -481,6 +488,47 @@ def rfq_finish(texts) -> dict[str, str]:
             if m and cat not in out:
                 out[cat] = f"'{str(t)[:60]}'"
     return out
+
+
+def material_by_job(batch_dir: Path) -> dict[str, tuple[str, bool]]:
+    """Every readable past job -> (customer, material priced?). Not priced = customer-supplied steel?"""
+    batch_dir = Path(batch_dir)
+    s = pd.read_csv(batch_dir / "batch_summary.csv", dtype={"inquiry_id": str})
+    out = {}
+    for r in s.itertuples(index=False):
+        if r.status != "ok":
+            continue
+        cl_f = _one(batch_dir / r.inquiry_id, "*_cost_lines.csv")
+        if cl_f is None:
+            continue
+        cl = pd.read_csv(cl_f)
+        cl = cl[cl["sheet"] == r.best_tab]
+        if len(cl):
+            out[r.inquiry_id] = (str(r.customer or ""), cl.loc[cl["category"] == "material", "amount"].fillna(0).sum() > 0)
+    return out
+
+
+def customer_material_evidence(texts, material_jobs: dict, customer: str | None, jobs: list,
+                               exclude: str | None = None) -> list[str]:
+    """Reasons to think the customer supplies the material: RFQ wording, the customer's past jobs (2 or more,
+    or at least half of them, priced without material), the comparable jobs (at least half).
+    Empty list = no sign. The draft keeps material priced; the estimator decides."""
+    from .pdf_drawing import SUPPLY
+    why = []
+    said = next((str(t) for t in texts or [] if SUPPLY.search(str(t))), None)
+    if said:
+        m = SUPPLY.search(said)
+        why.append(f"RFQ says '...{said[max(0, m.start() - 40):m.end() + 20]}...'")
+    mj = {j: v for j, v in material_jobs.items() if j != exclude}
+    if customer:
+        mine = {j: priced for j, (c, priced) in mj.items() if c.strip().lower() == customer.strip().lower()}
+        none = sorted(j for j, priced in mine.items() if not priced)
+        if none and (len(none) >= 2 or 2 * len(none) >= len(mine)):
+            why.append(f"{len(none)} of {len(mine)} past {customer} jobs priced without material: {', '.join(none[:5])}")
+    comp = [j for j in jobs if j in mj and not mj[j][1]]
+    if comp and len(jobs) <= 10 and 2 * len(comp) >= len(jobs):
+        why.append(f"{len(comp)} of {len(jobs)} comparable jobs priced without material")
+    return why
 
 
 def build_costs_from_jobs(items: list, h: History, profiles: dict, jobs: list, why: str,

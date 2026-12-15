@@ -10,7 +10,7 @@ import pandas as pd
 
 from costing_agent.curation import load_curation, no_offer_yardstick
 from costing_agent.draft_xlsx import write_draft
-from costing_agent.generator import _one, load_history, load_job_profiles, make_draft
+from costing_agent.generator import _one, material_by_job, load_history, load_job_profiles, make_draft
 
 BATCH = Path(sys.argv[1] if len(sys.argv) > 1 else "data/interim/packages/pkg8/batch")
 NEED = Path(sys.argv[2] if len(sys.argv) > 2 else "data/interim/rfq_need_pkg8_need.csv")
@@ -21,6 +21,7 @@ library = pd.read_csv(LIB, dtype={"part_no": str})
 summary = pd.read_csv(BATCH / "batch_summary.csv", dtype={"inquiry_id": str}).set_index("inquiry_id")
 NO_OFFER = no_offer_yardstick(load_curation())      # offer is not this job's measure: compare with the costing
 profiles = load_job_profiles(BATCH)
+MAT = material_by_job(BATCH)              # past job -> (customer, material priced?)
 DRW = Path("data/interim/rfq_drawings_pkg8_drawings.csv")
 drawings = pd.read_csv(DRW, dtype={"inquiry_id": str}) if DRW.is_file() else pd.DataFrame(columns=["inquiry_id"])
 SPEC = Path("data/interim/rfq_spec_finish_pkg8.csv")       # finish sentences of the customer's text PDFs
@@ -47,7 +48,8 @@ for inq, g in need.groupby("inquiry_id"):
     d = make_draft(inq, g, library, hist, exclude_job=inq, profiles=profiles,
                    customer=str(summary.loc[inq, "customer"]),
                    rfq_texts=list(drawings.loc[drawings["inquiry_id"] == inq, "finishes"].dropna())
-                   + list(spec.loc[spec["inquiry_id"] == inq, "sentence"].dropna()))
+                   + list(spec.loc[spec["inquiry_id"] == inq, "sentence"].dropna()),
+                   material_jobs=MAT)
     write_draft(d, Path("outputs/drafts") / f"{inq}_draft.xlsx")
     boq_f = _one(BATCH / inq, "*_boq_lines.csv")
     actual = pd.read_csv(boq_f, dtype={"part_no": str}) if boq_f is not None else pd.DataFrame()
@@ -77,7 +79,8 @@ for inq, g in need.groupby("inquiry_id"):
                  "vs_costing_pct": round((d.final_total / s["final_total"] - 1) * 100, 1)
                  if s["final_total"] and s["final_total"] > 0 and d.final_total else None,
                  "weight_cover_pct": round(100 * sum(1 for i in d.items if i.unit_kg or i.bought_out or i.info) / max(len(d.items), 1)),
-                 "flags": len(d.flags), "compared_with": next((f for f in d.flags if f.startswith("cost profile")), "")[34:90]})
+                 "flags": len(d.flags),
+                 "material_flag": any("customer-supplied" in f for f in d.flags), "costing_no_material": inq in MAT and not MAT[inq][1], "compared_with": next((f for f in d.flags if f.startswith("cost profile")), "")[34:90]})
 
 P, J = pd.DataFrame(parts), pd.DataFrame(jobs)
 P.to_csv("data/interim/backtest_pkg8_parts.csv", index=False)
