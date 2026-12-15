@@ -41,6 +41,8 @@ class DrawingInfo:
     ocr_words: int = 0
     ocr_conf: float | None = None  # mean OCR confidence (last page)
     ocr_text: list = field(default_factory=list)
+    di_pages: int = 0              # pages Azure Document Intelligence read (counts against the free 500)
+    di_cached: bool | None = None  # True: answer reused from data/interim/azure_di, no page spent
 
 
 def _text_lines(words: list[dict], tol: float = 2.5) -> list[list[dict]]:
@@ -188,8 +190,10 @@ def tables_from_words(words: list[dict]) -> list[list[tuple]]:
 
 
 def read_drawing(path: Path, file_label: str | None = None, max_pages: int = 60,
-                 ocr: bool = False) -> tuple[DrawingInfo, list[NeedLine]]:
-    """ocr=True: scanned pages are read with local OCR (ocr.py) instead of only being counted."""
+                 ocr: bool = False, azure_di: bool = False) -> tuple[DrawingInfo, list[NeedLine]]:
+    """ocr=True: scanned pages are read with local OCR (ocr.py) instead of only being counted.
+    azure_di=True: a PDF with scanned pages is read once by Azure Document Intelligence Layout (azure_di.py):
+    its tables become parts-list rows, its text gives grades and finish."""
     import pymupdf          # ~50x faster than pdfplumber at word extraction on dense CAD drawings
     label = file_label or Path(path).name
     info, lines = DrawingInfo(file=label), []
@@ -205,7 +209,7 @@ def read_drawing(path: Path, file_label: str | None = None, max_pages: int = 60,
                 if not page.get_images():
                     continue
                 info.scan_pages += 1
-                if not ocr:
+                if not ocr or azure_di:
                     continue
                 from .ocr import page_words
                 words, conf = page_words(page)
@@ -232,9 +236,29 @@ def read_drawing(path: Path, file_label: str | None = None, max_pages: int = 60,
                 if got:
                     info.tables += 1
                     lines += got
+    if azure_di and info.scan_pages:
+        from .azure_di import analyze, page_text, table_rows
+        data, cached = analyze(Path(path))
+        info.di_pages = len(data.get("pages") or [])
+        info.di_cached = cached
+        text = page_text(data)
+        info.ocr_text.append(text)
+        for m in GRADE.finditer(text):
+            k = re.sub(r"\s+", "", m.group(0)).upper()
+            grades[k] = grades.get(k, 0) + 1
+        for m in FINISH.finditer(text):
+            k = m.group(0).lower()
+            finishes[k] = finishes.get(k, 0) + 1
+        for m in NOTE_THK.finditer(text):
+            notes.add(re.sub(r"\s+", " ", m.group(0)).strip()[:120])
+        for t_i, (page_no, rows) in enumerate(table_rows(data), 1):
+            got = read_rows(rows, label, f"p{page_no} di-table{t_i}")
+            if got:
+                info.tables += 1
+                lines += got
     info.lines = len(lines)
     top = lambda d: " | ".join(k for k, _ in sorted(d.items(), key=lambda kv: -kv[1])[:4])
     info.grades, info.finishes, info.thk_notes = top(grades), top(finishes), " | ".join(sorted(notes)[:4])
-    if info.scan_pages and not info.text_pages and not info.ocr_pages:
+    if info.scan_pages and not info.text_pages and not info.ocr_pages and not info.di_pages:
         info.flags.append("scanned: needs OCR / AI vision")
     return info, lines

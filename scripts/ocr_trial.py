@@ -1,6 +1,8 @@
 """Free OCR trial on the scanned customer drawings of package 8 (no cloud): what does local OCR read?
 
-usage: python scripts/ocr_trial.py [DRAWINGS_CSV] [MANIFEST_DIR]   (run from the repo root, OPENBLAS_NUM_THREADS=1)
+usage: python scripts/ocr_trial.py [DRAWINGS_CSV] [MANIFEST_DIR] [--azure-di]   (repo root, OPENBLAS_NUM_THREADS=1)
+--azure-di: read with Azure Document Intelligence Layout instead of local OCR (spends free-tier pages;
+            a file already read, or a copy of it, is answered from data/interim/azure_di)
 Takes the PDFs that scripts/rfq_drawings.py marked as scanned, reads them with read_drawing(..., ocr=True)
 one page at a time, and records per PDF:
   title block   drawing number / revision / material / scale ... found as text
@@ -21,9 +23,12 @@ import pandas as pd
 sys.path.insert(0, "src")
 from costing_agent.pdf_drawing import GRADE, read_drawing  # noqa: E402
 
-DRW = Path(sys.argv[1] if len(sys.argv) > 1 else "data/interim/rfq_drawings_pkg8_drawings.csv")
-MAN = Path(sys.argv[2] if len(sys.argv) > 2 else "data/interim/manifest_pkg8")
-OUT = Path("data/interim/ocr_pkg8")
+DI = "--azure-di" in sys.argv
+ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
+DRW = Path(ARGS[0] if len(ARGS) > 0 else "data/interim/rfq_drawings_pkg8_drawings.csv")
+MAN = Path(ARGS[1] if len(ARGS) > 1 else "data/interim/manifest_pkg8")
+OUT = Path("data/interim/azure_di_pkg8" if DI else "data/interim/ocr_pkg8")
+RESULT = "data/interim/azure_di_pkg8_trial.csv" if DI else "data/interim/ocr_pkg8_trial.csv"
 BATCH = Path("data/interim/packages/pkg8/batch")
 
 TITLE_WORDS = {"drawing": r"drawing\s*(no|number)|dwg\.?\s*no|doc(ument)?\s*no", "revision": r"\brev(ision)?\b",
@@ -52,7 +57,7 @@ def main():
     for r in d.itertuples():
         path = Path(man.loc[r.inquiry_id, "local_path"]) / r.file
         t0 = time.time()
-        info, lines = read_drawing(path, r.file, ocr=True)
+        info, lines = read_drawing(path, r.file, ocr=not DI, azure_di=DI)
         text = "\n".join(info.ocr_text)
         out = OUT / r.inquiry_id / (re.sub(r"[\\/:]", "_", r.file) + ".txt")
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -79,10 +84,14 @@ def main():
                      "costing_parts": len(cost), "title_qty": qty.group(1) if qty else None,
                      "costing_qty": ", ".join(f"{p}:{cost[p]:g}" for p in in_cost[:3] if cost.get(p) == cost.get(p)),
                      "grades": "; ".join(sorted({re.sub(r'\s+', '', m.group(0)).upper() for m in GRADE.finditer(text)})),
-                     "parts_list_rows": n_lines, "dims_found": len(dims), "verdict": verdict})
+                     "parts_list_rows": n_lines, "dims_found": len(dims), "verdict": verdict,
+                     "di_pages": info.di_pages, "di_cached": info.di_cached,
+                     "parts_list_part_nos": "; ".join(sorted({str(ln.part_no) for ln in lines if ln.part_no})[:8])})
         print(r.inquiry_id, verdict, f"{rows[-1]['seconds']} s", rows[-1]["part_numbers"], flush=True)
     T = pd.DataFrame(rows)
-    T.to_csv("data/interim/ocr_pkg8_trial.csv", index=False)
+    T.to_csv(RESULT, index=False)
+    if DI:
+        print("Azure pages spent this run:", int(T.loc[T["di_cached"] == False, "di_pages"].sum()))  # noqa: E712
     print(T["verdict"].value_counts().to_string())
 
 

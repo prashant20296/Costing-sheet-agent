@@ -10,8 +10,10 @@ import pandas as pd
 
 from costing_agent.rfq_bom import is_uem_file, read_bom, to_rows
 
-MAN = Path(sys.argv[1] if len(sys.argv) > 1 else "data/interim/manifest_pkg8")
-BATCH = Path(sys.argv[2] if len(sys.argv) > 2 else "data/interim/batch_pkg8")
+# defaults = the SharePoint copy (all packages); data/interim/manifest_pkg8 is the older D: copy, where the
+# 12686 weightage workbook is 'check', not customer input, so 12686 loses its need lines (seen 15 Dec)
+MAN = Path(sys.argv[1] if len(sys.argv) > 1 else "data/interim/packages/pkg8/manifest")
+BATCH = Path(sys.argv[2] if len(sys.argv) > 2 else "data/interim/packages/pkg8/batch")
 OUT = sys.argv[3] if len(sys.argv) > 3 else "data/interim/rfq_need_pkg8"
 
 inq = pd.read_csv(MAN / "manifest_inquiries.csv", dtype=str).set_index("inquiry_id")

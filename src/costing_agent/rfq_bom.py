@@ -298,6 +298,14 @@ def read_rows(rows: list[tuple], file_label: str, sheet: str) -> list[NeedLine]:
         src = []
         if "qty_total" in by_field and _num(get("qty_total")) is not None:
             ln.qty, _ = _num(get("qty_total")), src.append("qty:total col")
+        elif "qty" in by_field and len(by_field["qty"]) == 1 and isinstance(get("qty"), str) and \
+                re.fullmatch(r"\s*" + _N + r"\s*(mm|m)\.?\s*", get("qty"), re.I):
+            # 'QTY: 1400mm' / '25.70 M' (12599, 13846 drawings): the quantity is a stock length, one piece of it
+            m = re.fullmatch(r"\s*" + _N + r"\s*(mm|m)\.?\s*", get("qty"), re.I)
+            v = _f(m.group(1))
+            ln.qty, ln.length_mm = 1.0, (v if m.group(2).lower() == "mm" else v * 1000)
+            src.append("qty col holds a length")
+            ln.flags.append(f"quantity column says '{get('qty').strip()}': read as one piece of that length")
         elif "qty" in by_field:
             vals = [_num(row[c]) for c in by_field["qty"] if c < len(row)]
             vals = [v for v in vals if v is not None]
