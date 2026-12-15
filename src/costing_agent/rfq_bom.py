@@ -50,7 +50,7 @@ _X = r"\s*(?:mm)?\s*[x×*X]\s*"
 SECTIONS = [  # (kind, regex) - the size text after the keyword is kept as written
     ("fastener", r"\bbolt|\bnut\b|washer|anchor\s*bolt|\bstud\b"),   # before 'flat': 'flat washer'
     ("beam", r"\b(UB|UC|IPE|HEA|HEB|HEM|ISMB|NPB)\s*-?\s*\d|\bW\s*\d+\s*[xX×]\s*\d"),   # W8x31, not 'W 50mm'
-    ("channel", r"\b(UPN|PFC|UPE|ISMC|CHANNEL|C)\s*-?\s*\d|\bC\s*channel|\bchannel\b"),
+    ("channel", r"\b(UPN|PFC|UPE|ISMC|CHANNEL|CH|C)\s*-?\s*\d|\bC\s*channel|\bchannel\b"),   # CH150X75x18 (12481)
     ("hollow", r"\b(SHS|RHS|CHS|HSS|PIPE|TUBE)\b"),
     ("angle", r"\b(L|ANGLE|EA|UA)\s*-?\s*\d|\bangle\b"),
     ("flat", r"\bFLAT(\s*BAR)?\b|\bFB\s*\d"),
@@ -403,3 +403,28 @@ def read_bom(path: Path, file_label: str | None = None) -> list[NeedLine]:
 
 def to_rows(lines: list[NeedLine]) -> list[dict]:
     return [{**asdict(l), "flags": "; ".join(l.flags)} for l in lines]
+
+
+NEED_VALS = ["description", "profile", "material", "qty", "unit", "length_mm", "width_mm", "thickness_mm",
+             "unit_weight_kg", "total_weight_kg", "kind", "size_text", "block", "sets", "spec_material", "spec_finish"]
+
+
+def need_from_lines(L):
+    """Customer need: one row per inquiry + item (part no, else description + size); the same item shows up
+    on several sheets, drawings and copies of a file. Keep the line with the most filled fields.
+    L: a DataFrame of to_rows() lines with an inquiry_id column."""
+    L = L.copy()
+    for c in ("block", "sets", "spec_material", "spec_finish", "sources"):
+        if c not in L.columns:
+            L[c] = None
+    # an item is the same item only within the same block (support type): the angle of type A/B-1 is not B-2's
+    L["key"] = (L["part_no"].fillna(L["description"].fillna("") + " | " + L["size_text"].fillna(""))
+                + " @ " + L["block"].fillna(""))
+    L["filled"] = L[NEED_VALS].notna().sum(axis=1)
+    L["total_qty"] = L["sources"].fillna("").str.contains("qty:total col")   # an order total beats per-system lines
+    L = L.sort_values(["inquiry_id", "key", "total_qty", "filled"], ascending=[True, True, False, False])
+    return L.groupby(["inquiry_id", "key"], sort=False).agg(
+        part_no=("part_no", "first"), **{c: (c, "first") for c in NEED_VALS},
+        seen_in=("file", lambda s: len(set(s))), source=("file", "first"), sheet=("sheet", "first"),
+        row=("row", "first"),
+    ).reset_index().drop(columns="key")

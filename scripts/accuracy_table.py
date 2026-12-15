@@ -33,10 +33,18 @@ j8 = IN / "backtest_pkg8_jobs.csv"
 if j8.is_file():
     j = pd.read_csv(j8, dtype={"inquiry_id": str})
     o = j[(j["weight_cover_pct"] >= 90) & j["vs_offer_pct"].notna()]
-    g = o["vs_offer_pct"].abs()
-    rows[8].update(generator="BOM -> weight -> AED/kg of comparable jobs", jobs_tested=len(o),
+    dn = IN / "rfq_need_pkg8_with_drawings_need.csv"
+    drw = set()
+    if dn.is_file():
+        need = pd.read_csv(dn, dtype={"inquiry_id": str})
+        drw = set(need.loc[need["source"].astype(str).str.startswith("drawing"), "inquiry_id"])
+    xl, dw = o[~o["inquiry_id"].isin(drw)], o[o["inquiry_id"].isin(drw)]
+    g = xl["vs_offer_pct"].abs()
+    rows[8].update(generator="BOM -> weight -> AED/kg of comparable jobs", jobs_tested=len(xl),
                    median_gap_job_pct=round(g.median(), 1), within_20_job=f"{(g <= 20).mean():.0%}",
-                   note="jobs with >=90 % of BOM lines weighed; drawing-only RFQs not testable yet")
+                   note="jobs with >=90 % of lines weighed, input = customer Excel BOM; drawing parts lists "
+                        "(Azure Layout): " + (", ".join(f"{r.inquiry_id} {r.vs_offer_pct:+.0f} %"
+                                                       for r in dw.itertuples()) or "none yet"))
 j1, i1 = IN / "backtest_pkg1_jobs.csv", IN / "backtest_pkg1_items.csv"
 if j1.is_file() and i1.is_file():
     j, i = pd.read_csv(j1, dtype={"inquiry_id": str}), pd.read_csv(i1, dtype={"inquiry_id": str})

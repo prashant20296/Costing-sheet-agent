@@ -246,6 +246,13 @@ def build_items(need: pd.DataFrame, library: pd.DataFrame, rules: dict,
                 if bom_w_line and abs(kgm * length_m - bom_w_line) > 0.15 * bom_w_line \
                         and abs(kgm - bom_w_line) > 0.15 * bom_w_line:
                     it.flags.append(f"customer BOM says {bom_w_line:g} kg: check")
+            elif kgm and bom_l and it.qty and bom_w_line and abs(kgm * bom_l / 1000 / bom_w_line - 1) > 0.5:
+                # shape x length disagrees by more than half with the customer's own piece weight: the length
+                # is usually misread ('CH150X75' read as 150 mm long; the drawing says 1500 LONG, 26.55 kg)
+                it.unit_kg = bom_w_line
+                it.source = "unit weight given in customer BOM"
+                it.flags.append(f"{kind}: {kgm:g} kg/m x {bom_l:g} mm = {kgm * bom_l / 1000:.1f} kg, "
+                                f"customer list says {bom_w_line:g} kg: customer weight used, check length")
             elif kgm and bom_l and it.qty:
                 it.unit_kg = round(kgm * bom_l / 1000, 3)
                 it.source = f"{how} x {bom_l:g} mm per piece"

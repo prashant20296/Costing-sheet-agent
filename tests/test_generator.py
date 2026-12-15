@@ -96,3 +96,14 @@ def test_sections_weighed_by_length_and_kg_per_m():
                           "kind": "angle", "size_text": "50mm x 50mm x 6", "profile": "50mm x 50mm x 6mm"}])
     it = build_items(need, LIB, DEFAULTS)[0]
     assert (it.qty, it.uom) == (0.5, "m") and it.total_kg == pytest.approx(2.21, abs=0.02) and not it.flags
+
+
+def test_ch_channel_with_misread_length_uses_the_customer_piece_weight():
+    from costing_agent.rfq_bom import parse_profile
+    assert parse_profile("CH150X75×18")["kind"] == "channel"          # UK channel 150x75, 18 kg/m
+    assert parse_profile("CHS 48.3x3.2")["kind"] == "hollow"
+    need = _need([(None, "CH150X75×18 [item 1]", "S275JR", 2, None, 150, None, 26.55, "channel", "drawing.pdf")])
+    need["size_text"] = "150X75×18"
+    (it,) = build_items(need, LIB, DEFAULTS)
+    assert it.unit_kg == 26.55 and it.source == "unit weight given in customer BOM"
+    assert any("customer weight used" in f for f in it.flags)

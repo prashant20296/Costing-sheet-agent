@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from costing_agent.rfq_bom import is_uem_file, read_bom, to_rows
+from costing_agent.rfq_bom import is_uem_file, need_from_lines, read_bom, to_rows
 
 # defaults = the SharePoint copy (all packages); data/interim/manifest_pkg8 is the older D: copy, where the
 # 12686 weightage workbook is 'check', not customer input, so 12686 loses its need lines (seen 15 Dec)
@@ -68,22 +68,8 @@ for c in ("qty", "thickness_mm", "length_mm", "part_no", "kind"):
     print(f"  with {c}: {L[c].notna().sum()} ({L[c].notna().mean():.0%})")
 print(L["kind"].value_counts(dropna=False).to_string())
 
-# customer need: one row per inquiry + item (part no, else description + size); the same item shows up on
-# several sheets and in copies of a file. Keep the line with the most filled fields, fill gaps from the others.
-VALS = ["description", "profile", "material", "qty", "unit", "length_mm", "width_mm", "thickness_mm",
-        "unit_weight_kg", "total_weight_kg", "kind", "size_text", "block", "sets", "spec_material", "spec_finish"]
-for c in ("block", "sets", "spec_material", "spec_finish"):
-    if c not in L.columns:
-        L[c] = None
-# an item is the same item only within the same block (support type): the angle of type A/B-1 is not B-2's
-L["key"] = L["part_no"].fillna(L["description"].fillna("") + " | " + L["size_text"].fillna(""))     + " @ " + L["block"].fillna("")
-L["filled"] = L[VALS].notna().sum(axis=1)
-L["total_qty"] = L["sources"].fillna("").str.contains("qty:total col")   # an order total beats per-system lines
-L = L.sort_values(["inquiry_id", "key", "total_qty", "filled"], ascending=[True, True, False, False])
-need = L.groupby(["inquiry_id", "key"], sort=False).agg(
-    part_no=("part_no", "first"), **{c: (c, "first") for c in VALS},
-    seen_in=("file", lambda s: len(set(s))), source=("file", "first"), sheet=("sheet", "first"), row=("row", "first"),
-).reset_index().drop(columns="key")
+# customer need: one row per inquiry + item (rfq_bom.need_from_lines)
+need = need_from_lines(L)
 need.to_csv(f"{OUT}_need.csv", index=False)
 print(f"\ncustomer need: {len(need)} distinct items in {need['inquiry_id'].nunique()} inquiries "
       f"(from {len(L)} lines); with thickness {need['thickness_mm'].notna().mean():.0%}, qty {need['qty'].notna().mean():.0%}")
