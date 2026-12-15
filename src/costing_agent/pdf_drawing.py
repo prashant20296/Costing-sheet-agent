@@ -189,6 +189,36 @@ def tables_from_words(words: list[dict]) -> list[list[tuple]]:
     return tables
 
 
+def read_drawing_di_pages(path: Path, file_label: str | None = None,
+                          pages: list[int] | None = None) -> tuple[DrawingInfo, list[NeedLine]]:
+    """Text PDFs with Azure Document Intelligence, page by page: only the pages that hint at a parts list
+    (azure_di.parts_list_pages) unless pages are given. Their tables go through rfq_bom.read_rows."""
+    from .azure_di import analyze_page, page_text, parts_list_pages, table_rows
+    label = file_label or Path(path).name
+    info, lines = DrawingInfo(file=label), []
+    pages = pages if pages is not None else parts_list_pages(Path(path))
+    grades, finishes = {}, {}
+    for pg in pages:
+        data, cached = analyze_page(Path(path), pg)
+        info.di_pages += 0 if cached else 1
+        text = page_text(data)
+        info.ocr_text.append(text)
+        for m in GRADE.finditer(text):
+            k = re.sub(r"\s+", "", m.group(0)).upper()
+            grades[k] = grades.get(k, 0) + 1
+        for m in FINISH.finditer(text):
+            finishes[m.group(0).lower()] = finishes.get(m.group(0).lower(), 0) + 1
+        for t_i, (_, rows) in enumerate(table_rows(data), 1):
+            got = read_rows(rows, label, f"p{pg} di-table{t_i}")
+            if got:
+                info.tables += 1
+                lines += got
+    info.pages, info.lines = len(pages), len(lines)
+    top = lambda d: " | ".join(k for k, _ in sorted(d.items(), key=lambda kv: -kv[1])[:4])
+    info.grades, info.finishes = top(grades), top(finishes)
+    return info, lines
+
+
 def read_drawing(path: Path, file_label: str | None = None, max_pages: int = 60,
                  ocr: bool = False, azure_di: bool = False) -> tuple[DrawingInfo, list[NeedLine]]:
     """ocr=True: scanned pages are read with local OCR (ocr.py) instead of only being counted.

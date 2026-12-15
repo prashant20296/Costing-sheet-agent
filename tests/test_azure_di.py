@@ -29,3 +29,17 @@ def test_qty_column_with_a_length_is_one_piece_of_that_length():
     assert any("length" in f for f in angle.flags)
     plate = next(ln for ln in lines if "PLATE" in (ln.description or ""))
     assert plate.qty == 4
+
+
+def test_parts_list_pages_picks_pages_with_two_hints(tmp_path):
+    import pymupdf
+    from costing_agent.azure_di import parts_list_pages
+    doc = pymupdf.open()
+    for text in ("GENERAL NOTES: all dimensions in mm", "BILL OF MATERIAL  ITEM  PART NO  QTY",
+                 "Material preservation: quantity as per order", "QTY 4 plates, see parts list",
+                 "DESCRIPTION  SIZE  QTY"):
+        doc.new_page().insert_text((72, 72), text)
+    p = tmp_path / "set.pdf"
+    doc.save(p)
+    assert parts_list_pages(p) == [2, 4]                     # a spec page saying 'quantity' is not a list
+    assert parts_list_pages(p, loose=True) == [2, 4, 5]

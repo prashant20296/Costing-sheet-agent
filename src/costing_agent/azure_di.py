@@ -71,6 +71,47 @@ def analyze(path: Path, high_res: bool = True, cache: Path = CACHE) -> tuple[dic
     return data, False
 
 
+LIST_HEADING = re.compile(r"bill\s*of\s*material|parts?\s*list|material\s*list|cutting\s*list|\bb\.?o\.?m\b|"
+                          r"part\s*(no|number)|item\s*no", re.I)
+QTY_WORD = re.compile(r"\bqty\b|quantity", re.I)
+DESCRIPTION = re.compile(r"\bdescription\b", re.I)
+
+
+def parts_list_pages(path: Path, loose: bool = False) -> list[int]:
+    """Pages of a text PDF whose own text looks like a parts list, 1-based: a list heading ('Bill of material',
+    'Part no' ...) and a quantity word. loose=True also takes 'Description' + quantity: use it only for a
+    file whose text layer gave no rows, or every typical-detail sheet is sent (12599: 120 pages).
+    The free tier reads only the first 2 pages of a document, and drawing sets run to hundreds of pages, so
+    these pages go one at a time (~1 free page each). Trial on P8: specs and QA plans that merely say
+    'quantity' and 'material' were a third of the pages sent with a looser rule, and gave no rows."""
+    import pymupdf
+    out = []
+    with pymupdf.open(path) as doc:
+        for i, pg in enumerate(doc):
+            t = pg.get_text()
+            if QTY_WORD.search(t) and (LIST_HEADING.search(t) or (loose and DESCRIPTION.search(t))):
+                out.append(i + 1)
+    return out
+
+
+def analyze_page(path: Path, page: int, high_res: bool = True, cache: Path = CACHE) -> tuple[dict, bool]:
+    """One page of a PDF on its own (cut out with PyMuPDF, so the 4 MB / 2-page limits do not bite);
+    cached under <sha256 of the whole file>_p<page>.json."""
+    import tempfile
+    import pymupdf
+    cache.mkdir(parents=True, exist_ok=True)
+    out = cache / f"{file_key(path)}_p{page}.json"
+    if out.is_file():
+        return json.loads(out.read_text(encoding="utf-8")), True
+    with pymupdf.open(path) as src, pymupdf.open() as one:
+        one.insert_pdf(src, from_page=page - 1, to_page=page - 1)
+        tmp = Path(tempfile.mkdtemp(prefix="costing_di_")) / "page.pdf"
+        one.save(tmp, garbage=3, deflate=True)
+    data, _ = analyze(tmp, high_res, cache=tmp.parent)       # the temp folder holds the throw-away copy
+    out.write_text(json.dumps(data), encoding="utf-8")
+    return data, False
+
+
 def table_rows(data: dict) -> list[tuple[int, list[tuple]]]:
     """Each table as (page number, rows); a cell spanning columns repeats in each, like a merged Excel cell."""
     out = []
