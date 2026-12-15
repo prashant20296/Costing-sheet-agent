@@ -292,3 +292,18 @@ def read_drawing(path: Path, file_label: str | None = None, max_pages: int = 60,
     if info.scan_pages and not info.text_pages and not info.ocr_pages and not info.di_pages:
         info.flags.append("scanned: needs OCR / AI vision")
     return info, lines
+
+
+def spec_finish_lines(path: Path, max_pages: int = 80) -> list[str]:
+    """Sentences of a customer text PDF (spec, data sheet, RFQ letter) that name a finish
+    ('The support structure shall be hot dipped galvanized according to ... Painting and Coating ...').
+    Only the text layer: scanned pages give nothing here."""
+    import pymupdf
+    out = []
+    with pymupdf.open(path) as doc:
+        for page in list(doc)[:max_pages]:
+            text = re.sub(r"\s+", " ", page.get_text())
+            for sent in re.split(r"(?<=[.;:])\s+(?=[A-Z0-9])", text):
+                if FINISH.search(sent):
+                    out.append(sent.strip()[:300])
+    return out

@@ -46,3 +46,19 @@ def test_title_block_patterns():
         "S275JR", "SS 316", "1.0044", "6063-T6"}
     assert NOTE_THK.search("ALL PLATES TO BE 10 mm THK UNLESS NOTED")
     assert NOTE_THK.search("Unless otherwise stated gussets are 8 mm thick")
+
+
+def test_spec_finish_lines_from_text_pdf(tmp_path):
+    import pymupdf
+    from costing_agent.generator import rfq_finish
+    from costing_agent.pdf_drawing import spec_finish_lines
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((50, 80), "7.3.10 Support Structure. The support structure shall be hot dipped galvanized "
+                               "according to Painting and Coating of New Equipment.")
+    page.insert_text((50, 120), "Panels shall be 550 W mono-crystalline.")
+    f = tmp_path / "spec.pdf"
+    doc.save(f)
+    lines = spec_finish_lines(f)
+    assert len(lines) == 1 and "galvanized" in lines[0]
+    assert set(rfq_finish(lines)) == {"galvanizing", "painting"}

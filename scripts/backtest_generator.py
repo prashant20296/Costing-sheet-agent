@@ -23,6 +23,8 @@ NO_OFFER = no_offer_yardstick(load_curation())      # offer is not this job's me
 profiles = load_job_profiles(BATCH)
 DRW = Path("data/interim/rfq_drawings_pkg8_drawings.csv")
 drawings = pd.read_csv(DRW, dtype={"inquiry_id": str}) if DRW.is_file() else pd.DataFrame(columns=["inquiry_id"])
+SPEC = Path("data/interim/rfq_spec_finish_pkg8.csv")       # finish sentences of the customer's text PDFs
+spec = pd.read_csv(SPEC, dtype={"inquiry_id": str}) if SPEC.is_file() else pd.DataFrame(columns=["inquiry_id", "sentence"])
 
 
 def piece_kg(b) -> float | None:
@@ -44,7 +46,8 @@ for inq, g in need.groupby("inquiry_id"):
     hist = load_history(BATCH, exclude={inq})
     d = make_draft(inq, g, library, hist, exclude_job=inq, profiles=profiles,
                    customer=str(summary.loc[inq, "customer"]),
-                   rfq_texts=list(drawings.loc[drawings["inquiry_id"] == inq, "finishes"].dropna()))
+                   rfq_texts=list(drawings.loc[drawings["inquiry_id"] == inq, "finishes"].dropna())
+                   + list(spec.loc[spec["inquiry_id"] == inq, "sentence"].dropna()))
     write_draft(d, Path("outputs/drafts") / f"{inq}_draft.xlsx")
     boq_f = _one(BATCH / inq, "*_boq_lines.csv")
     actual = pd.read_csv(boq_f, dtype={"part_no": str}) if boq_f is not None else pd.DataFrame()

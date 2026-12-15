@@ -356,6 +356,8 @@ def main(argv: list[str] | None = None) -> None:
     p7.add_argument("--batch", type=Path, default=Path("data/interim/packages/pkg8/batch"))
     p7.add_argument("--library", type=Path, default=Path("data/interim/part_library_pkg8.csv"))
     p7.add_argument("--drawings", type=Path, default=Path("data/interim/rfq_drawings_pkg8_drawings.csv"))
+    p7.add_argument("--spec-finish", type=Path, default=Path("data/interim/rfq_spec_finish_pkg8.csv"),
+                    help="finish sentences of the customer's spec PDFs (scripts/rfq_spec_finish.py)")
     p7.add_argument("--customer")
     p7.add_argument("--out", type=Path, default=Path("outputs/drafts"))
     p7.add_argument("--package", type=int, default=8, help="8 = BOM-based (default); 1 = size-based enclosures; 7 = windsocks/poles (closest past lines); 9 = GRP/sunshades; 6 = trading (principal quote); 2-5, 10, 11 = item list")
@@ -397,6 +399,9 @@ def main(argv: list[str] | None = None) -> None:
             raise SystemExit(f"no customer need lines for {a.inquiry} in {a.need}")
         drw = pd.read_csv(a.drawings, dtype={"inquiry_id": str}) if a.drawings.is_file() else None
         texts = list(drw.loc[drw["inquiry_id"] == a.inquiry, "finishes"].dropna()) if drw is not None else []
+        if a.spec_finish.is_file():
+            sp = pd.read_csv(a.spec_finish, dtype={"inquiry_id": str})
+            texts += list(sp.loc[sp["inquiry_id"] == a.inquiry, "sentence"].dropna())
         d = make_draft(a.inquiry, need, pd.read_csv(a.library, dtype={"part_no": str}), load_history(a.batch),
                        profiles=load_job_profiles(a.batch), customer=a.customer, rfq_texts=texts)
         path = write_draft(d, a.out / f"{a.inquiry}_draft.xlsx")
