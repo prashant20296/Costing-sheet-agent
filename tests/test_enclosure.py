@@ -83,3 +83,11 @@ def test_no_size_is_flagged():
     it.dims = None
     price_item(it, _tabs())
     assert it.flags == ["no size: estimator to price"]
+
+
+def test_tagged_overall_size_from_drawing_text():
+    from costing_agent.enclosure import items_from_rfq_text, parse_dims
+    assert parse_dims("500Lx750Wx800H") == (500.0, 750.0, 800.0)
+    assert len(items_from_rfq_text(["1600L X 1300W X 2250H"])) == 1        # GA title: no size word needed
+    assert items_from_rfq_text(["1200 x 800 x 600"]) == []                  # untagged, no size word: not a box
+    assert items_from_rfq_text(["channel 100 x 50 x 5 mm thick"]) == []

@@ -21,7 +21,7 @@ import pandas as pd
 from .generator import material_hint
 
 _NUM = r"(\d{2,5}(?:\.\d+)?(?:\s*\+\s*\d{2,4})?)"
-_TAG = r"\s*(?:mm)?\s*(?:\(?\s*(?:length|width|height|depth|[LWHD](?![a-z]))\s*\)?)?\s*(?:mm)?\s*"
+_TAG = r"\s*(?:mm)?\s*(?:\(?\s*(?:length|width|height|depth|[LWHD](?![a-wyz]))\s*\)?)?\s*(?:mm)?\s*"
 _DIMS = re.compile(_NUM + _TAG + r"[x×X\*]\s*" + _NUM + _TAG + r"(?:[x×X\*]\s*" + _NUM + _TAG + r")?", re.I)
 _QTY = re.compile(r"[-–:]\s*(\d{1,4})\s*(?:nos|no\.|units?|sets?|pcs)\b", re.I)
 
@@ -298,6 +298,9 @@ _SIZE_WORD = re.compile(r"dimension|size|overall|enclosure|panel|cabinet|frame|s
                         re.I)
 
 
+_TAGGED = re.compile(r"\d\s*(?:mm)?\s*\(?\s*(?:length|width|height|depth|[LWHD])(?![a-wyz])", re.I)
+
+
 def items_from_rfq_text(lines, family: str | None = None) -> list[EncItem]:
     """Enclosure sizes stated in the customer's text ('PANEL DIMENSIONS :- 4600MM (W) x 1450MM (D) x 2250MM (H)').
     Member sizes ('channel 100 x 50 x 5 mm thick') are not boxes; the same size given twice counts once.
@@ -306,7 +309,11 @@ def items_from_rfq_text(lines, family: str | None = None) -> list[EncItem]:
     for ln in lines:
         s = str(ln or "").strip()
         dims = parse_dims(s)
-        if not dims or _MEMBER.search(s) or not _SIZE_WORD.search(s) or dims[2] is None:
+        if not dims or _MEMBER.search(s) or dims[2] is None:
+            continue
+        # a size word on the line ('PANEL SIZE ...'), or all three numbers tagged ('1600L X 1300W X 2250H',
+        # how GA drawings state the overall size)
+        if not _SIZE_WORD.search(s) and len(_TAGGED.findall(s)) < 3:
             continue
         if min(dims) < 150:                   # smaller than a junction box: a detail, not an enclosure
             continue
