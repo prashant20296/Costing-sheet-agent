@@ -428,3 +428,29 @@ def need_from_lines(L):
         seen_in=("file", lambda s: len(set(s))), source=("file", "first"), sheet=("sheet", "first"),
         row=("row", "first"),
     ).reset_index().drop(columns="key")
+
+
+def mark_template_sheets(L):
+    """Adds L["template_sheet"] (True = leave out) and returns (L, messages)."""
+    L = L.copy()
+    msgs = []
+    # a sheet found identically in 2+ different files of one RFQ (same name, same support tags) is a shared
+    # template or an earlier lot copied along, not this RFQ's scope ('LOT-1' / 'Sheet1' in 12599's three files)
+    L["template_sheet"] = False
+    if "block" in L.columns:
+        sig = (L.dropna(subset=["block"]).groupby(["inquiry_id", "file", "sheet"])["block"]
+               .apply(lambda b: "|".join(sorted(set(b)))).reset_index(name="tags"))
+        dup = sig.groupby(["inquiry_id", "sheet", "tags"])["file"].transform("nunique") >= 2
+        copies = sig[dup & sig["file"].map(lambda f: "copy" not in str(f).lower())]
+        if copies.empty:                          # one RFQ folder with no repeated sheet: nothing to leave out
+            return L, msgs
+        # copies of the same file (a 'wetransfer' re-send) are not templates: they hold the same scope
+        keep_one = copies.groupby(["inquiry_id", "sheet", "tags"])["file"].transform(
+            lambda f: f.str.replace(r"^.*[\/]", "", regex=True).nunique() >= 2)
+        tmpl = copies[keep_one][["inquiry_id", "file", "sheet"]]
+        if len(tmpl):
+            mark = L.set_index(["inquiry_id", "file", "sheet"]).index.isin(tmpl.set_index(["inquiry_id", "file", "sheet"]).index)
+            L.loc[mark, "template_sheet"] = True
+            for (inq, sh), g in tmpl.groupby(["inquiry_id", "sheet"]):
+                msgs.append(f"{inq}: sheet '{sh}' is identical in {g['file'].nunique()} files: treated as template, left out")
+    return L, msgs

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import re
 import traceback
 from pathlib import Path
 
@@ -269,6 +270,48 @@ def _draft_p9(a) -> None:
         print(f"  {it.kind} {it.area_m2} m2 x{it.qty:g}: unit price {it.unit_price}")
 
 
+def _draft_rfq(a) -> None:
+    """Package 8 in one step: RFQ folder -> need lines -> draft workbook, with a plain-words run report."""
+    import pandas as pd
+    from .draft_xlsx import write_draft
+    from .generator import load_history, load_job_profiles, make_draft, material_by_job
+    from .rfq_draft import read_rfq_folder
+    folder = Path(a.folder)
+    if not folder.is_dir():
+        folder = a.inquiries / a.folder
+    if not folder.is_dir():
+        raise SystemExit(f"no RFQ folder {a.folder} (nor {folder})")
+    m = re.match(r"\d{5}", folder.name)
+    inq = m.group(0) if m else folder.name
+    customer = a.customer
+    if not customer and (a.manifest / "manifest_inquiries.csv").is_file():
+        man = pd.read_csv(a.manifest / "manifest_inquiries.csv", dtype=str).set_index("inquiry_id")
+        if inq in man.index:
+            customer = man.loc[inq, "customer"]
+    print(f"RFQ {inq} ({customer or 'customer unknown'}): reading {folder}")
+    r = read_rfq_folder(folder, inq, a.sets, azure=a.azure, azure_max_pages=a.azure_max_pages)
+    for line in r.report:
+        print("  " + line)
+    if r.azure_pages:
+        print(f"  Azure free-tier pages used now: {r.azure_pages}")
+    for f in r.flags:
+        print("  ! " + f)
+    if r.need.empty:
+        raise SystemExit("nothing to price")
+    leave = {inq} if a.as_new else set()
+    profiles = {j: p for j, p in load_job_profiles(a.batch).items() if j not in leave}
+    mj = {j: v for j, v in material_by_job(a.batch).items() if j not in leave}
+    d = make_draft(inq, r.need, pd.read_csv(a.library, dtype={"part_no": str}), load_history(a.batch, exclude=leave),
+                   exclude_job=inq if a.as_new else None, profiles=profiles, customer=customer,
+                   rfq_texts=r.texts, material_jobs=mj)
+    d.flags = r.flags + d.flags
+    path = write_draft(d, a.out / f"{inq}_draft.xlsx", summary={"customer": customer, "files": r.report})
+    print(f"\n{path}\n  {len(d.items)} items, {d.total_kg:,.0f} kg, draft total AED {d.final_total:,.0f}"
+          + (f" ({d.final_total / d.total_kg:,.2f} AED/kg)" if d.total_kg else "") + f", {len(d.flags)} points to check")
+    for c in d.costs:
+        print(f"    {c.label:<45} " + (f"{c.amount:>14,.0f}" if c.amount is not None else f"{'not priced':>14}"))
+
+
 def _draft_p1(a) -> None:
     """Package 1 draft: enclosure items (type, size, qty, material) -> size-based costing."""
     import json
@@ -373,7 +416,26 @@ def main(argv: list[str] | None = None) -> None:
                     help="packages 2-5: take the item list from the past costing's BOQ (back-test only)")
     p7.add_argument("--from-rfq", action="store_true",
                     help="package 1: read enclosure sizes from the customer's PDF/Word text (check the result)")
+    p8 = sub.add_parser("draft-rfq", help="package 8 in one step: RFQ folder (Excel BOM or drawings) -> draft costing")
+    p8.add_argument("folder", help="the RFQ folder, or an inquiry number cached in --inquiries")
+    p8.add_argument("--inquiries", type=Path, default=Path(r"D:\Costing_sheet\sharepoint\Inquiries"))
+    p8.add_argument("--sets", nargs="*", default=[],
+                    help="frames per drawing: 'part of file name=count', e.g. 4-Module=100 5-Module=100")
+    p8.add_argument("--azure", action="store_true",
+                    help="read scanned / outlined drawings with Azure Layout (free tier; cached answers cost nothing)")
+    p8.add_argument("--azure-max-pages", type=int, default=10,
+                    help="free-tier pages this run may spend on drawings not read before (default 10)")
+    p8.add_argument("--as-new", action="store_true",
+                    help="leave this inquiry's own past costing out of the rates (demo / back-test on a past job)")
+    p8.add_argument("--customer", help="customer name (default: from the package manifest)")
+    p8.add_argument("--manifest", type=Path, default=Path("data/interim/packages/pkg8/manifest"))
+    p8.add_argument("--batch", type=Path, default=Path("data/interim/packages/pkg8/batch"))
+    p8.add_argument("--library", type=Path, default=Path("data/interim/part_library_pkg8.csv"))
+    p8.add_argument("--out", type=Path, default=Path("outputs/drafts"))
     a = ap.parse_args(argv)
+    if a.cmd == "draft-rfq":
+        _draft_rfq(a)
+        return
     if a.cmd == "draft" and a.package == 1:
         _draft_p1(a)
         return

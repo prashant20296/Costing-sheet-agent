@@ -243,7 +243,9 @@ def read_drawing(path: Path, file_label: str | None = None, max_pages: int = 60,
             words = [{"text": t, "x0": x0, "x1": x1, "top": y0, "bottom": y1}
                      for x0, y0, x1, y1, t, *_ in page.get_text("words")]
             if len(words) < 20:
-                if not page.get_images():
+                # no text layer: a scan (image), or a CAD export with the text drawn as lines (vector paths);
+                # both need OCR / Azure to be read. A page with neither is empty.
+                if not page.get_images() and len(page.get_drawings()) < 200:
                     continue
                 info.scan_pages += 1
                 if not ocr or azure_di:

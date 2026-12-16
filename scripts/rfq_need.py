@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from costing_agent.rfq_bom import is_uem_file, need_from_lines, read_bom, to_rows
+from costing_agent.rfq_bom import is_uem_file, mark_template_sheets, need_from_lines, read_bom, to_rows
 
 # defaults = the SharePoint copy (all packages); data/interim/manifest_pkg8 is the older D: copy, where the
 # 12686 weightage workbook is 'check', not customer input, so 12686 loses its need lines (seen 15 Dec)
@@ -42,23 +42,9 @@ for _, f in xl.iterrows():
 
 L = pd.DataFrame(lines)
 F = pd.DataFrame(per_file)
-# a sheet found identically in 2+ different files of one RFQ (same name, same support tags) is a shared
-# template or an earlier lot copied along, not this RFQ's scope ('LOT-1' / 'Sheet1' in 12599's three files)
-L["template_sheet"] = False
-if "block" in L.columns:
-    sig = (L.dropna(subset=["block"]).groupby(["inquiry_id", "file", "sheet"])["block"]
-           .apply(lambda b: "|".join(sorted(set(b)))).reset_index(name="tags"))
-    dup = sig.groupby(["inquiry_id", "sheet", "tags"])["file"].transform("nunique") >= 2
-    copies = sig[dup & sig["file"].map(lambda f: "copy" not in str(f).lower())]
-    # copies of the same file (a 'wetransfer' re-send) are not templates: they hold the same scope
-    keep_one = copies.groupby(["inquiry_id", "sheet", "tags"])["file"].transform(
-        lambda f: f.str.replace(r"^.*[\/]", "", regex=True).nunique() >= 2)
-    tmpl = copies[keep_one][["inquiry_id", "file", "sheet"]]
-    if len(tmpl):
-        mark = L.set_index(["inquiry_id", "file", "sheet"]).index.isin(tmpl.set_index(["inquiry_id", "file", "sheet"]).index)
-        L.loc[mark, "template_sheet"] = True
-        for (inq, sh), g in tmpl.groupby(["inquiry_id", "sheet"]):
-            print(f"{inq}: sheet '{sh}' is identical in {g['file'].nunique()} files: treated as template, left out")
+L, msgs = mark_template_sheets(L)
+for m in msgs:
+    print(m)
 L.to_csv(f"{OUT}_lines.csv", index=False)
 L = L[~L["template_sheet"]]
 F.to_csv(f"{OUT}_files.csv", index=False)

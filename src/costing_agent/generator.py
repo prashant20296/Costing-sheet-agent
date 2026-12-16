@@ -459,6 +459,20 @@ def load_job_profiles(batch_dir: Path) -> dict[str, JobProfile]:
     return out
 
 
+CUSTOMER_SUFFIX = re.compile(r"[\s,.]+(middle\s+east|me|uae|dubai|abu\s+dhabi|fze|fzco|fz\s*llc|llc|l\.?l\.?c|"
+                             r"ltd|limited|co|company|corporation|corp|inc|est|establishment|trading|group)\.?$", re.I)
+
+
+def customer_key(name) -> str:
+    """'MICHA SOLAR MIDDLE EAST' and 'MICHA SOLAR' are one customer: drop region / legal-form words at the end."""
+    k = re.sub(r"\s+", " ", str(name or "")).strip().lower()
+    while True:
+        k2 = CUSTOMER_SUFFIX.sub("", k).strip(" ,.")
+        if k2 == k or not k2:
+            return k
+        k = k2
+
+
 def comparable_jobs(profiles: dict, need: pd.DataFrame, customer: str | None, exclude: str | None,
                     k: int = 5) -> tuple[list, str]:
     """Most similar past jobs: shared part numbers, then same customer, then the whole package."""
@@ -469,7 +483,7 @@ def comparable_jobs(profiles: dict, need: pd.DataFrame, customer: str | None, ex
         if shared and shared[0][0] >= 0.2:
             return [j for _, j in shared[:k]], "share part numbers with this RFQ"
     if customer:
-        same = [j for j, p in pool.items() if p.customer.strip().lower() == customer.strip().lower()]
+        same = [j for j, p in pool.items() if customer_key(p.customer) == customer_key(customer)]
         if same:
             return same[-k:], f"same customer ({customer})"
     return list(pool), "all past jobs of the package"
@@ -521,7 +535,7 @@ def customer_material_evidence(texts, material_jobs: dict, customer: str | None,
         why.append(f"RFQ says '...{said[max(0, m.start() - 40):m.end() + 20]}...'")
     mj = {j: v for j, v in material_jobs.items() if j != exclude}
     if customer:
-        mine = {j: priced for j, (c, priced) in mj.items() if c.strip().lower() == customer.strip().lower()}
+        mine = {j: priced for j, (c, priced) in mj.items() if customer_key(c) == customer_key(customer)}
         none = sorted(j for j, priced in mine.items() if not priced)
         if none and (len(none) >= 2 or 2 * len(none) >= len(mine)):
             why.append(f"{len(none)} of {len(mine)} past {customer} jobs priced without material: {', '.join(none[:5])}")
@@ -554,9 +568,17 @@ def build_costs_from_jobs(items: list, h: History, profiles: dict, jobs: list, w
     for cat in cats:
         vals = [p.per_kg.get(cat, 0.0) for p in ps]
         m = round(float(median(vals)), 4)
-        if m <= 0:
-            continue
         used = sum(v > 0 for v in vals)
+        if m <= 0:
+            if used and cat not in (finish or {}):
+                # a minority of the comparable jobs had it (painting on top of HDG ...): show it, unpriced
+                when = round(float(median([v for v in vals if v > 0])), 4)
+                out.append(CostItem(cat.replace("_", " ").capitalize() + " (not priced)", cat, "per_kg",
+                                    round(total_kg, 2), when, None,
+                                    f"{used} of {len(ps)} comparable jobs had it ({names}), median {when} AED/kg",
+                                    [f"{cat.replace('_', ' ')} in {used} of {len(ps)} comparable jobs: add at "
+                                     f"{when} AED/kg (AED {total_kg * when:,.0f}) if this RFQ needs it"]))
+            continue
         out.append(CostItem(cat.replace("_", " ").capitalize(), cat, "per_kg", round(total_kg, 2), m,
                             round(total_kg * m, 2),
                             f"median AED/kg of {len(ps)} comparable jobs ({why}: {names}); used in {used} of them"))
