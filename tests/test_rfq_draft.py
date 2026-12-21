@@ -67,3 +67,16 @@ def test_skid_need_keeps_sizes_apart_and_reads_inches():
                       for i, p in enumerate(["2", "4"])])
     need = skid_need(need_from_lines(L))
     assert sorted(n["description"] for n in need) == ['Pipe 2" SCH 40', 'Pipe 4" SCH 40']
+
+
+def test_takeoff_sheet_reads_back(tmp_path):
+    import pandas as pd
+    from costing_agent.rfq_bom import need_from_lines, read_bom, to_rows
+    from costing_agent.rfq_draft import skid_need
+    from costing_agent.takeoff import write_takeoff
+    past = [{"description": "Ball valve 2\" 150# SS316", "material": "SS316", "qty": 4, "unit": "Nos", "weight_kg": None},
+            {"description": "Skid base frame UPN 200", "material": "S275", "qty": None, "unit": None, "weight_kg": 850.0}]
+    p = write_takeoff(tmp_path / "t.xlsx", "1", [], "", past, "999")
+    need = skid_need(need_from_lines(pd.DataFrame(to_rows(read_bom(p, "t.xlsx"))).assign(inquiry_id="1")))
+    got = {n["description"].split(" SS316")[0].split(" S275")[0]: (n["qty"], n["weight_kg"]) for n in need}
+    assert got == {'Ball valve 2" 150#': (4.0, None), "Skid base frame UPN 200": (1.0, 850.0)}

@@ -330,32 +330,60 @@ def _package_of(inq: str, root: Path = Path("data/interim/packages")) -> int | N
 
 
 def _draft_rfq_items(a, folder: Path, inq: str, pkg: int) -> None:
-    """Packages 2-5, 10, 11 in one step: RFQ folder -> item list (Excel MTO/BOQ, PDF tables) -> priced draft."""
+    """Packages 2-5, 10, 11 in one step: item list -> priced draft, with the past jobs whose RFQ reads alike.
+    Item list = the estimator's take-off (--takeoff), else what the RFQ itself lists (often partial)."""
     import pandas as pd
     from .draft_xlsx import write_skid_draft
     from .item_rates import load_library
+    from .rfq_bom import need_from_lines, read_bom, to_rows
     from .rfq_draft import read_rfq_folder, skid_need
+    from .rfq_text import similar_for
     from .skids import load_job_ratios, make_skid_draft
+    from .takeoff import past_job_lines, write_takeoff
     man = Path(f"data/interim/packages/pkg{pkg}/manifest/manifest_inquiries.csv")
     customer = a.customer
     if not customer and man.is_file():
         m = pd.read_csv(man, dtype=str).set_index("inquiry_id")
         customer = m.loc[inq, "customer"] if inq in m.index else None
-    print(f"RFQ {inq} (package {pkg}, {customer or 'customer unknown'}): reading {folder}")
-    r = read_rfq_folder(folder, inq, azure=a.azure, azure_max_pages=a.azure_max_pages, per_set=False)
-    for line in r.report:
-        print("  " + line)
-    if r.azure_pages:
-        print(f"  Azure pages used now: {r.azure_pages}")
-    need = skid_need(r.need) if not r.need.empty else []
-    if not need:
-        raise SystemExit("no item list (MTO / BOQ / parts list) found in the RFQ: the estimator does the take-off, "
-                         f"then `costing-agent draft {inq} --package {pkg} --need <csv>`")
     dirs = [Path(f"data/interim/packages/pkg{p}/batch") for p in SKID_LIBRARY[pkg]]
-    d = make_skid_draft(inq, need, load_library(dirs), load_job_ratios(dirs), pkg=f"pkg{pkg}",
+    jobs = load_job_ratios(dirs)
+    print(f"RFQ {inq} (package {pkg}, {customer or 'customer unknown'}): reading {folder}")
+    near, similar = similar_for(inq, folder, jobs, customer=customer, exclude=inq if a.as_new else None)
+    print("  past jobs whose RFQ reads most alike:")
+    for line in similar or ["none found (no readable customer words)"]:
+        print("    " + line)
+    flags = []
+    if a.takeoff:
+        rows = to_rows(read_bom(Path(a.takeoff), Path(a.takeoff).name))
+        need = skid_need(need_from_lines(pd.DataFrame(rows).assign(inquiry_id=inq))) if rows else []
+        report = [f"take-off: {Path(a.takeoff).name}, {len(need)} items"]
+        if not need:
+            raise SystemExit(f"no items read from {a.takeoff}: keep the header row of the take-off sheet")
+    else:
+        r = read_rfq_folder(folder, inq, azure=a.azure, azure_max_pages=a.azure_max_pages, per_set=False)
+        report, flags = r.report, [f for f in r.flags if "frame" not in f]
+        for line in report:
+            print("  " + line)
+        if r.azure_pages:
+            print(f"  Azure pages used now: {r.azure_pages}")
+        need = skid_need(r.need) if not r.need.empty else []
+        if need:
+            flags.insert(0, "item list taken from the RFQ itself: for skids it is usually partial (valves, "
+                            "instruments); price the estimator's take-off with --takeoff for a real total")
+        # a take-off sheet to start from: the RFQ's own lines + the closest past job's item list
+        best = near.iloc[0] if len(near) else None
+        past = past_job_lines(best["job"], best["pkg"]) if best is not None else []
+        t = write_takeoff(a.out.parent / "takeoff" / f"{inq}_takeoff.xlsx", inq, need,
+                          "customer files", past, best["job"] if best is not None else None)
+        print(f"  take-off sheet to fill in: {t}")
+        if not need:
+            raise SystemExit("no item list in the RFQ: fill in the take-off sheet, then "
+                             f"`costing-agent draft-rfq {inq} --takeoff {t}`")
+    d = make_skid_draft(inq, need, load_library(dirs), jobs, pkg=f"pkg{pkg}",
                         exclude_job=inq if a.as_new else None)
-    d.flags = [f for f in r.flags if "frame" not in f] + d.flags
-    path = write_skid_draft(d, a.out / f"{inq}_draft.xlsx", summary={"customer": customer, "files": r.report})
+    d.flags = flags + d.flags
+    path = write_skid_draft(d, a.out / f"{inq}_draft.xlsx",
+                            summary={"customer": customer, "files": report, "similar": similar})
     priced = sum(pl.unit_price is not None for pl in d.lines)
     print(f"\n{path}\n  {len(d.lines)} lines ({priced} priced), material AED {d.material:,.0f}, "
           f"draft total AED {d.final_total:,.0f}, {len(d.flags)} points to check")
@@ -480,6 +508,8 @@ def main(argv: list[str] | None = None) -> None:
                     help="leave this inquiry's own past costing out of the rates (demo / back-test on a past job)")
     p8.add_argument("--package", type=int, help="package number (default: the package the inquiry is filed under; "
                     "8 and 2-5, 10, 11 are read in one step)")
+    p8.add_argument("--takeoff", type=Path, help="packages 2-5, 10, 11: the estimator's take-off sheet to price "
+                    "(a first one is written to outputs/takeoff/<inquiry>_takeoff.xlsx)")
     p8.add_argument("--customer", help="customer name (default: from the package manifest)")
     p8.add_argument("--manifest", type=Path, default=Path("data/interim/packages/pkg8/manifest"))
     p8.add_argument("--batch", type=Path, default=Path("data/interim/packages/pkg8/batch"))

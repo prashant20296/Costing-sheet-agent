@@ -284,6 +284,12 @@ def _item_summary(wb, inquiry_id, summary: dict, total_ref: str, material_ref: s
     for line in summary.get("files") or []:
         r += 1
         sm.cell(r, 1, line)
+    if summary.get("similar"):
+        r += 2
+        sm.cell(r, 1, "Past jobs whose RFQ reads most alike (scope reference only: their totals do not predict this one; back-test 21 Dec)").font = BOLD
+        for line in summary["similar"]:
+            r += 1
+            sm.cell(r, 1, line)
     r += 2
     sm.cell(r, 1, f"Points to check ({len(flags)}, grouped; full list on the Flags sheet)").font = BOLD
     for kind, n, example in flag_groups(flags):
