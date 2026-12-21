@@ -290,6 +290,9 @@ def _draft_rfq(a) -> None:
     if pkg in (1, 7, 9):
         _draft_rfq_lines(a, folder, inq, pkg)
         return
+    if pkg == 6:
+        _draft_rfq_p6(a, folder, inq)
+        return
     if pkg not in (None, 8):
         raise SystemExit(f"inquiry {inq} is package {pkg}: one-step RFQ reading for it is not built yet; "
                          f"use `costing-agent draft {inq} --package {pkg}`")
@@ -392,6 +395,34 @@ def _draft_rfq_items(a, folder: Path, inq: str, pkg: int) -> None:
           f"draft total AED {d.final_total:,.0f}, {len(d.flags)} points to check")
     for cat, _rate, amount, _src, _basis in d.costs:
         print(f"    {cat.replace('_', ' '):<45} {amount:>14,.0f}")
+
+
+def _draft_rfq_p6(a, folder: Path, inq: str) -> None:
+    """Package 6 in one step: the principal's quote found in the inquiry folder -> our price."""
+    from .draft_xlsx import write_trade_draft
+    from .principal_quote import find_quotes
+    from .trading import load_uplifts, make_trade_draft
+    print(f"RFQ {inq} (package 6, trading): looking for the principal's quote in {folder}")
+    qs = find_quotes(folder)
+    for q in qs:
+        print(f"  {q.file}: {len(q.lines)} priced lines, {q.currency} {sum(l.total for l in q.lines):,.2f}")
+    if not qs:
+        raise SystemExit("no principal quote (a file with qty x unit price = total lines) in the folder: ask the "
+                         f"principal, then `costing-agent draft {inq} --package 6 --principal <csv>`")
+    q = qs[0]
+    lines = [{"description": l.description, "qty": l.qty, "uom": l.uom, "principal_price": l.principal_price,
+              "currency": l.currency} for l in q.lines]
+    fx = {k.upper(): float(v) for k, v in (x.split("=") for x in a.fx)}
+    d = make_trade_draft(inq, lines, load_uplifts(Path("data/interim/packages/pkg6/batch")),
+                         quote_currency=a.quote_currency, fx=fx, exclude_job=inq if a.as_new else None)
+    used = f"principal quote used: {q.file} (latest revision)"
+    if len(qs) > 1:
+        used += "; others found: " + "; ".join(x.file for x in qs[1:])
+    d.flags = [used, "lines read where qty x unit price = line total: check against the quote, and that the "
+                     "quoted quantities are the customer's"] + d.flags
+    path = write_trade_draft(d, a.out / f"{inq}_draft.xlsx")
+    print(f"\n{path}\n  {len(d.lines)} lines from {q.file}, total AED {d.total_aed:,.0f} "
+          f"({d.total_aed / d.fx[d.quote_currency]:,.0f} {d.quote_currency}), {len(d.flags)} points to check")
 
 
 def _draft_rfq_lines(a, folder: Path, inq: str, pkg: int) -> None:
@@ -536,7 +567,7 @@ def main(argv: list[str] | None = None) -> None:
                     help="packages 2-5: take the item list from the past costing's BOQ (back-test only)")
     p7.add_argument("--from-rfq", action="store_true",
                     help="package 1: read enclosure sizes from the customer's PDF/Word text (check the result)")
-    p8 = sub.add_parser("draft-rfq", help="RFQ folder -> draft costing in one step (packages 1-5, 7-11; 6 needs the principal quote)")
+    p8 = sub.add_parser("draft-rfq", help="RFQ folder -> draft costing in one step (all 11 packages; P6 reads the principal's quote)")
     p8.add_argument("folder", help="the RFQ folder, or an inquiry number cached in --inquiries")
     p8.add_argument("--inquiries", type=Path, default=Path(r"D:\Costing_sheet\sharepoint\Inquiries"))
     p8.add_argument("--sets", nargs="*", default=[],
@@ -549,6 +580,8 @@ def main(argv: list[str] | None = None) -> None:
                     help="leave this inquiry's own past costing out of the rates (demo / back-test on a past job)")
     p8.add_argument("--package", type=int, help="package number (default: the package the inquiry is filed under; "
                     "8 and 2-5, 10, 11 are read in one step)")
+    p8.add_argument("--fx", nargs="*", default=[], help="package 6: today's rates to AED, e.g. EUR=4.05")
+    p8.add_argument("--quote-currency", default="AED", help="package 6: currency of our quote (AED, USD)")
     p8.add_argument("--takeoff", type=Path, help="packages 2-5, 10, 11: the estimator's take-off sheet to price "
                     "(a first one is written to outputs/takeoff/<inquiry>_takeoff.xlsx)")
     p8.add_argument("--customer", help="customer name (default: from the package manifest)")
