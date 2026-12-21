@@ -49,6 +49,10 @@ KINDS = [
     ("support", r"u[- ]?bolt|clamp|support|shoe|guide"),
 ]
 STEEL_KINDS = {"plate", "section", "grating"}
+# kinds whose price spreads too far to borrow from similar wording (line back-test, 21 Dec, own BOQs P2-5):
+# the wording price was off by more than leaving the line out (plates without weight 29x, tees 25x, pumps 2.4x).
+# Left unpriced and flagged instead: P2-5 back-test 27.7 -> 24.0 % (P5 33.0 -> 28.1 %), P11 24.7 -> 24.4 %
+NO_WORDING_PRICE = {"plate", "tee", "elbow", "strainer", "grating", "pump", "valve", "section"}
 WEIGHED_KINDS = STEEL_KINDS | {"other", "support"}     # with a weight, a fabricated item is priced per kg
 
 
@@ -229,6 +233,8 @@ class PricedLine:
 def price_one(desc: str, qty: float, uom, lib: pd.DataFrame, material=None, weight_kg: float | None = None,
               exclude: str | None = None) -> PricedLine:
     key = item_key(desc, material)
+    if weight_kg is None and _uom(uom) == "kg" and qty:
+        weight_kg = float(qty)          # 'SS Plates 1140 Kgs' is 1,140 kg of plate, not 1,140 plates (11639)
     pl = PricedLine(str(desc), qty or 0, _uom(uom), key, weight_kg)
     pool = lib[lib["job"] != exclude] if exclude else lib
     if key["kind"] == "service":
@@ -284,6 +290,8 @@ def price_one(desc: str, qty: float, uom, lib: pd.DataFrame, material=None, weig
         near = pool2.assign(sim=sim).nlargest(3, "sim")
         # an item of unknown kind ('MAIN SKID FRAME #1') needs close wording, or it borrows any price at all
         floor = 0.3 if len(cand) >= 3 else 0.5
+        if key["kind"] in NO_WORDING_PRICE:
+            floor = 2.0                 # never: see NO_WORDING_PRICE
         if len(near) and near["sim"].max() > floor:
             pl.unit_price, pl.how = float(median(near["unit_price"])), "wording"
             pl.refs = [f"{r.job}: {r.description[:40]} ({r.unit_price:,.0f})" for r in near.itertuples()]

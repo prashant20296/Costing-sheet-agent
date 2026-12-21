@@ -23,6 +23,7 @@ from .item_rates import PricedLine, kind_of, per_set_weight, price_one
 
 WEIGHED_SHARE = 0.7   # back-test sweep: 0.5 32.6 %, 0.7 32.0 %, 0.85 37.5 %, 0.95 39.0 % (all P2-P5)
 SCALE_WARN = 3      # material outside 1/3x .. 3x of the similar past jobs -> flag
+MISREAD_TOTAL = 1e9   # no UEM job comes near AED 1 bn: such a total is a misread sheet
 K_JOBS = 3          # back-test of the total/material ratio: item-list wording k=3 21.6 %, package median 30 %, size 30 %
 
 
@@ -35,6 +36,8 @@ def load_job_ratios(batch_dirs) -> pd.DataFrame:
         for r in s.itertuples(index=False):
             if r.status != "ok" or not isinstance(r.best_tab, str) or not (r.final_total and r.final_total > 0):
                 continue
+            if r.final_total > MISREAD_TOTAL:
+                continue          # costing misread (13717: unit price column read as amount, AED 10.5 bn)
             boq_f = next(iter((bdir / r.inquiry_id).glob("*_boq_lines.csv")), None)
             cl_f = next(iter((bdir / r.inquiry_id).glob("*_cost_lines.csv")), None)
             if boq_f is None or cl_f is None:
