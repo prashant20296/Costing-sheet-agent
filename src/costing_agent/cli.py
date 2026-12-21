@@ -287,6 +287,9 @@ def _draft_rfq(a) -> None:
     if pkg in SKID_LIBRARY:
         _draft_rfq_items(a, folder, inq, pkg)
         return
+    if pkg in (1, 7, 9):
+        _draft_rfq_lines(a, folder, inq, pkg)
+        return
     if pkg not in (None, 8):
         raise SystemExit(f"inquiry {inq} is package {pkg}: one-step RFQ reading for it is not built yet; "
                          f"use `costing-agent draft {inq} --package {pkg}`")
@@ -389,6 +392,44 @@ def _draft_rfq_items(a, folder: Path, inq: str, pkg: int) -> None:
           f"draft total AED {d.final_total:,.0f}, {len(d.flags)} points to check")
     for cat, _rate, amount, _src, _basis in d.costs:
         print(f"    {cat.replace('_', ' '):<45} {amount:>14,.0f}")
+
+
+def _draft_rfq_lines(a, folder: Path, inq: str, pkg: int) -> None:
+    """Packages 1, 7, 9 in one step: items from the RFQ (or the estimator's corrected item sheet) -> draft.
+    Always writes outputs/takeoff/<inquiry>_items.xlsx: what was read, for the estimator to correct."""
+    import argparse as _ap
+    from .rfq_bom import read_bom
+    from .rfq_items import p1_items, p7_items, p9_lines, rfq_lines, write_item_sheet
+    print(f"RFQ {inq} (package {pkg}): reading {folder}")
+    if a.takeoff:
+        rows = [(" ".join(x for x in (ln.description, ln.profile) if x), ln.qty) for ln in
+                read_bom(Path(a.takeoff), Path(a.takeoff).name) if ln.description]
+        print(f"  item sheet {a.takeoff}: {len(rows)} items")
+    else:
+        lines = rfq_lines(folder)
+        if pkg == 1:
+            from .generator import material_hint
+            fam = next((material_hint(t) for t, _q, _f in lines if material_hint(t)), None)
+            found = [(it.label, (it.qty if "1 assumed" not in " ".join(it.flags) else None), "RFQ text")
+                     for it in p1_items(lines, family=fam)]
+        elif pkg == 7:
+            found = [(it.label, it.qty if "1 assumed" not in " ".join(it.flags) else None, "RFQ text")
+                     for it in p7_items(lines)]
+        else:
+            found = [(t, q, "RFQ text") for t, q in p9_lines(lines)]
+        sheet = write_item_sheet(a.out.parent / "takeoff" / f"{inq}_items.xlsx", inq, pkg, found)
+        print(f"  {len(lines)} lines read from the customer files, {len(found)} items found")
+        print(f"  item sheet to check: {sheet}")
+        if not found:
+            raise SystemExit("no items found in the RFQ: fill in the item sheet, then "
+                             f"`costing-agent draft-rfq {inq} --takeoff {sheet}`")
+        print("  ! items read line by line from the RFQ: quantity, lighting and scope are often on other lines "
+              "(RFQ back-test 21 Dec: drafts mostly too low). Correct the item sheet and re-run with --takeoff.")
+        rows = [(t, q) for t, q, _f in found]
+    texts = [t + (f" - {q:g} Nos" if q else "") for t, q in rows]
+    b = _ap.Namespace(**{**vars(a), "inquiry": inq, "item": texts, "from_offer": False, "from_rfq": False,
+                         "batch": Path(f"data/interim/packages/pkg{pkg}/batch")})
+    {1: _draft_p1, 7: _draft_p7, 9: _draft_p9}[pkg](b)
 
 
 def _draft_p1(a) -> None:
@@ -495,7 +536,7 @@ def main(argv: list[str] | None = None) -> None:
                     help="packages 2-5: take the item list from the past costing's BOQ (back-test only)")
     p7.add_argument("--from-rfq", action="store_true",
                     help="package 1: read enclosure sizes from the customer's PDF/Word text (check the result)")
-    p8 = sub.add_parser("draft-rfq", help="RFQ folder -> draft costing in one step (packages 8, 2-5, 10, 11)")
+    p8 = sub.add_parser("draft-rfq", help="RFQ folder -> draft costing in one step (packages 1-5, 7-11; 6 needs the principal quote)")
     p8.add_argument("folder", help="the RFQ folder, or an inquiry number cached in --inquiries")
     p8.add_argument("--inquiries", type=Path, default=Path(r"D:\Costing_sheet\sharepoint\Inquiries"))
     p8.add_argument("--sets", nargs="*", default=[],
