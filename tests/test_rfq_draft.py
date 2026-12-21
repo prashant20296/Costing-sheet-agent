@@ -45,3 +45,25 @@ def test_minority_cost_shown_unpriced():
     paint = [c for c in costs if c.category == "painting"]
     assert len(paint) == 1 and paint[0].amount is None and paint[0].rate == 4.0
     assert "1 of 3 comparable jobs" in paint[0].flags[0]
+
+
+def test_piping_mto_columns_become_words():
+    from costing_agent.rfq_bom import read_rows
+    rows = [("Item", "Description", "Size (inch)", "Sch", "Rating", "Material", "Qty", "Unit"),
+            (1, "Elbow 90 LR", 2, 40, 150, "A234 WPB", 6, "Nos"),
+            (2, "Elbow 90 LR", 4, 40, 150, "A234 WPB", 2, "Nos")]
+    lines = read_rows(rows, "mto.xlsx", "MTO")
+    assert [l.piping for l in lines] == ['2" SCH 40 150#', '4" SCH 40 150#']
+
+
+def test_skid_need_keeps_sizes_apart_and_reads_inches():
+    import pandas as pd
+    from costing_agent.rfq_bom import need_from_lines
+    from costing_agent.rfq_draft import skid_need
+    L = pd.DataFrame([{"inquiry_id": "1", "file": "f", "sheet": "s", "row": i, "part_no": None, "description": "Pipe",
+                       "profile": p, "piping": "SCH 40", "qty": 6.0, "unit": "m", "size_text": None, "block": None,
+                       **dict.fromkeys(["material", "length_mm", "width_mm", "thickness_mm", "unit_weight_kg",
+                                        "total_weight_kg", "kind"])}
+                      for i, p in enumerate(["2", "4"])])
+    need = skid_need(need_from_lines(L))
+    assert sorted(n["description"] for n in need) == ['Pipe 2" SCH 40', 'Pipe 4" SCH 40']

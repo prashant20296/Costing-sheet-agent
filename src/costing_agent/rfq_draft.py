@@ -57,9 +57,10 @@ def customer_files(folder: Path) -> list[Path]:
 
 
 def read_rfq_folder(folder: Path, inquiry_id: str, sets: list[str] | None = None,
-                    azure: bool = False, azure_max_pages: int = 10) -> RfqRead:
+                    azure: bool = False, azure_max_pages: int = 10, per_set: bool = True) -> RfqRead:
     """azure_max_pages: free-tier pages this run may spend on files not read before (cached ones are free);
-    a file that would go over is skipped and reported."""
+    a file that would go over is skipped and reported.
+    per_set: a drawing's parts list is per frame (package 8); False for item lists (MTO / BOQ of a skid)."""
     from .pdf_drawing import read_drawing, read_drawing_di_pages, spec_finish_lines
     folder = Path(folder)
     wanted = parse_sets(sets)
@@ -102,7 +103,7 @@ def read_rfq_folder(folder: Path, inquiry_id: str, sets: list[str] | None = None
         res.report.append(f"{rel}: PDF, {what}" + (f"; finish: {info.finishes}" if info.finishes else "")
                           + (f"; {len(said)} spec sentences on finish / material supply" if said else ""))
         if rows:
-            n, how = _sets_for(rel, str(folder), wanted)
+            n, how = _sets_for(rel, str(folder), wanted) if per_set else (1.0, "item list")
             for r in rows:
                 r["sets"], r["block"] = n, f"{Path(rel).stem} ({how})"
             drawing += rows
@@ -130,6 +131,37 @@ def read_rfq_folder(folder: Path, inquiry_id: str, sets: list[str] | None = None
     res.need = need_from_lines(L)
     res.need["source"] = ("drawing: " if not excel else "Excel BOM: ") + res.need["source"].astype(str)
     return res
+
+
+_NUM_SIZE = re.compile(r"\s*\d+(?:\.\d+)?(?:\s*[xX]\s*\d+(?:\.\d+)?)?\s*")
+
+
+# a cost row in a customer's (or a copied) priced list is not an item to make
+COST_ROW = re.compile(r"^\s*(materials?|transport\w*|consumables?|overheads?|margin|profit|contingency|labou?r|"
+                      r"fabrication|painting|testing|packing|handling)\b\s*(cost|charges?|nos\.?)?\s*$", re.I)
+
+
+def skid_need(need: pd.DataFrame) -> list[dict]:
+    """Customer need lines -> the item list the skid / spool / package generator prices (packages 2-5, 10, 11):
+    one description with the size, schedule, rating and material in words, so the price library can key it."""
+    out = []
+    for r in need.itertuples(index=False):
+        g = lambda c: getattr(r, c, None) if isinstance(getattr(r, c, None), str) else None
+        size = g("profile")
+        if size and _NUM_SIZE.fullmatch(size):          # a bare '2' or '10 x 8' in a size column = inches
+            size = re.sub(r"(\d+(?:\.\d+)?)", r'\1"', size)
+        parts = [g("description"), size if size and size not in (g("description") or "") else None,
+                 g("piping"), g("material") or g("spec_material")]
+        desc = " ".join(p for p in parts if p)
+        if not desc or COST_ROW.match(g("description") or ""):
+            continue
+        qty = getattr(r, "qty", None)
+        sets = getattr(r, "sets", None)
+        qty = (qty if qty == qty and qty else 1.0) * (sets if sets == sets and sets else 1.0)
+        kg = getattr(r, "total_weight_kg", None)
+        out.append({"description": desc, "qty": qty, "uom": g("unit"), "material": g("material") or g("spec_material"),
+                    "weight_kg": kg if isinstance(kg, float) and kg == kg and kg > 0 else None})
+    return out
 
 
 def _sets_for(rel: str, folder: str, wanted: list[tuple[str, float]]) -> tuple[float, str]:

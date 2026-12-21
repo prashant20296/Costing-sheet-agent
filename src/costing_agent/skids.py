@@ -22,6 +22,7 @@ from .enclosure import text_similarity
 from .item_rates import PricedLine, kind_of, per_set_weight, price_one
 
 WEIGHED_SHARE = 0.7   # back-test sweep: 0.5 32.6 %, 0.7 32.0 %, 0.85 37.5 %, 0.95 39.0 % (all P2-P5)
+SCALE_WARN = 3      # material outside 1/3x .. 3x of the similar past jobs -> flag
 K_JOBS = 3          # back-test of the total/material ratio: item-list wording k=3 21.6 %, package median 30 %, size 30 %
 
 
@@ -100,6 +101,13 @@ def make_skid_draft(inquiry_id: str, need: list[dict], lib: pd.DataFrame, jobs: 
         sim = pd.Series(text_similarity(query, list(pool["text"])), index=pool.index)
         near = pool.assign(sim=sim.round(3)).nlargest(K_JOBS, "sim")
         names = ", ".join(f"{r.job} ({r.pkg[3:]})" for r in near.itertuples())
+        typical = float(median(near["material"]))
+        if typical > 0 and not 1 / SCALE_WARN <= material / typical <= SCALE_WARN:
+            # RFQ back-test (154 jobs): an RFQ list is usually partial (valves, instruments, nozzles) or a
+            # drawing's line list, not the take-off the estimator priced; the draft is then far off
+            flags.insert(0, f"material AED {material:,.0f} is {material / typical:.1f}x the similar past jobs' "
+                            f"(median {typical:,.0f}): the item list may be partial or misread; check it against "
+                            "the scope before using this total")
         if near["sim"].max() < 0.3:
             flags.append("no past job with a similar item list: add-on costs are rough")
         prefix, base, basis = ("k:", kg, "per kg") if by_kg else ("r:", material, "x material")

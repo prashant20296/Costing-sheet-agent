@@ -283,6 +283,13 @@ def _draft_rfq(a) -> None:
         raise SystemExit(f"no RFQ folder {a.folder} (nor {folder})")
     m = re.match(r"\d{5}", folder.name)
     inq = m.group(0) if m else folder.name
+    pkg = a.package or _package_of(inq)
+    if pkg in SKID_LIBRARY:
+        _draft_rfq_items(a, folder, inq, pkg)
+        return
+    if pkg not in (None, 8):
+        raise SystemExit(f"inquiry {inq} is package {pkg}: one-step RFQ reading for it is not built yet; "
+                         f"use `costing-agent draft {inq} --package {pkg}`")
     customer = a.customer
     if not customer and (a.manifest / "manifest_inquiries.csv").is_file():
         man = pd.read_csv(a.manifest / "manifest_inquiries.csv", dtype=str).set_index("inquiry_id")
@@ -310,6 +317,50 @@ def _draft_rfq(a) -> None:
           + (f" ({d.final_total / d.total_kg:,.2f} AED/kg)" if d.total_kg else "") + f", {len(d.flags)} points to check")
     for c in d.costs:
         print(f"    {c.label:<45} " + (f"{c.amount:>14,.0f}" if c.amount is not None else f"{'not priced':>14}"))
+
+
+def _package_of(inq: str, root: Path = Path("data/interim/packages")) -> int | None:
+    """The package an inquiry was filed under (inventory), from the package manifests; None if not known."""
+    import pandas as pd
+    for f in sorted(root.glob("pkg*/manifest/manifest_inquiries.csv")):
+        ids = pd.read_csv(f, dtype=str, usecols=["inquiry_id"])["inquiry_id"]
+        if (ids == inq).any():
+            return int(f.parent.parent.name[3:])
+    return None
+
+
+def _draft_rfq_items(a, folder: Path, inq: str, pkg: int) -> None:
+    """Packages 2-5, 10, 11 in one step: RFQ folder -> item list (Excel MTO/BOQ, PDF tables) -> priced draft."""
+    import pandas as pd
+    from .draft_xlsx import write_skid_draft
+    from .item_rates import load_library
+    from .rfq_draft import read_rfq_folder, skid_need
+    from .skids import load_job_ratios, make_skid_draft
+    man = Path(f"data/interim/packages/pkg{pkg}/manifest/manifest_inquiries.csv")
+    customer = a.customer
+    if not customer and man.is_file():
+        m = pd.read_csv(man, dtype=str).set_index("inquiry_id")
+        customer = m.loc[inq, "customer"] if inq in m.index else None
+    print(f"RFQ {inq} (package {pkg}, {customer or 'customer unknown'}): reading {folder}")
+    r = read_rfq_folder(folder, inq, azure=a.azure, azure_max_pages=a.azure_max_pages, per_set=False)
+    for line in r.report:
+        print("  " + line)
+    if r.azure_pages:
+        print(f"  Azure pages used now: {r.azure_pages}")
+    need = skid_need(r.need) if not r.need.empty else []
+    if not need:
+        raise SystemExit("no item list (MTO / BOQ / parts list) found in the RFQ: the estimator does the take-off, "
+                         f"then `costing-agent draft {inq} --package {pkg} --need <csv>`")
+    dirs = [Path(f"data/interim/packages/pkg{p}/batch") for p in SKID_LIBRARY[pkg]]
+    d = make_skid_draft(inq, need, load_library(dirs), load_job_ratios(dirs), pkg=f"pkg{pkg}",
+                        exclude_job=inq if a.as_new else None)
+    d.flags = [f for f in r.flags if "frame" not in f] + d.flags
+    path = write_skid_draft(d, a.out / f"{inq}_draft.xlsx", summary={"customer": customer, "files": r.report})
+    priced = sum(pl.unit_price is not None for pl in d.lines)
+    print(f"\n{path}\n  {len(d.lines)} lines ({priced} priced), material AED {d.material:,.0f}, "
+          f"draft total AED {d.final_total:,.0f}, {len(d.flags)} points to check")
+    for cat, _rate, amount, _src, _basis in d.costs:
+        print(f"    {cat.replace('_', ' '):<45} {amount:>14,.0f}")
 
 
 def _draft_p1(a) -> None:
@@ -416,7 +467,7 @@ def main(argv: list[str] | None = None) -> None:
                     help="packages 2-5: take the item list from the past costing's BOQ (back-test only)")
     p7.add_argument("--from-rfq", action="store_true",
                     help="package 1: read enclosure sizes from the customer's PDF/Word text (check the result)")
-    p8 = sub.add_parser("draft-rfq", help="package 8 in one step: RFQ folder (Excel BOM or drawings) -> draft costing")
+    p8 = sub.add_parser("draft-rfq", help="RFQ folder -> draft costing in one step (packages 8, 2-5, 10, 11)")
     p8.add_argument("folder", help="the RFQ folder, or an inquiry number cached in --inquiries")
     p8.add_argument("--inquiries", type=Path, default=Path(r"D:\Costing_sheet\sharepoint\Inquiries"))
     p8.add_argument("--sets", nargs="*", default=[],
@@ -427,6 +478,8 @@ def main(argv: list[str] | None = None) -> None:
                     help="free-tier pages this run may spend on drawings not read before (default 10)")
     p8.add_argument("--as-new", action="store_true",
                     help="leave this inquiry's own past costing out of the rates (demo / back-test on a past job)")
+    p8.add_argument("--package", type=int, help="package number (default: the package the inquiry is filed under; "
+                    "8 and 2-5, 10, 11 are read in one step)")
     p8.add_argument("--customer", help="customer name (default: from the package manifest)")
     p8.add_argument("--manifest", type=Path, default=Path("data/interim/packages/pkg8/manifest"))
     p8.add_argument("--batch", type=Path, default=Path("data/interim/packages/pkg8/batch"))

@@ -282,7 +282,9 @@ def price_one(desc: str, qty: float, uom, lib: pd.DataFrame, material=None, weig
         pool2 = cand if len(cand) >= 3 else p
         sim = pd.Series(text_similarity(desc, list(pool2["description"])), index=pool2.index)
         near = pool2.assign(sim=sim).nlargest(3, "sim")
-        if len(near) and near["sim"].max() > 0.3:
+        # an item of unknown kind ('MAIN SKID FRAME #1') needs close wording, or it borrows any price at all
+        floor = 0.3 if len(cand) >= 3 else 0.5
+        if len(near) and near["sim"].max() > floor:
             pl.unit_price, pl.how = float(median(near["unit_price"])), "wording"
             pl.refs = [f"{r.job}: {r.description[:40]} ({r.unit_price:,.0f})" for r in near.itertuples()]
             pl.flags.append("priced from similar wording only: check")

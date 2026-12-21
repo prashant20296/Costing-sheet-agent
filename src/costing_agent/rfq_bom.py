@@ -18,6 +18,12 @@ FIELD_RULES: list[tuple[str, str]] = [
     ("price", r"price|rate|amount|cost|\baed\b|\busd\b|value"),
     ("total_weight", r"tot\w*\.?\s*w(gt|eight|t)|total\s*weight|weight\s*total"),
     ("unit_weight", r"unit\s*weight|approx\.?\s*wt|^weight|wt\.?\s*/\s*p|weight\s*in\s*kg"),
+    # piping MTO columns (packages 2-5, 10, 11): kept as text next to the description, not as plate sizes
+    ("schedule", r"^sch\b|^sch\.|schedule"),
+    ("rating", r"rating|^class$|pressure\s*class"),
+    ("nps", r"^(nps|nb|dn)\b|nominal\s*(pipe\s*)?(size|dia|bore)|pipe\s*size|^size\s*[\(\[]?\s*(in\b|inch|nps|nb|dn|\")|"
+            r"^dia\w*\s*[\(\[]?\s*(in\b|inch|\")"),
+    ("end", r"^ends?$|end\s*(type|conn|prep)|facing"),
     ("thickness", r"thick|^thk|^t\.?$|^t\s*\(mm\)"),
     ("width", r"^width|^w\.?$|^w\s*\(mm\)"),
     ("length", r"length|^l\.?$|^lg\.?$|^l\s*\(mm\)"),
@@ -32,6 +38,24 @@ FIELD_RULES: list[tuple[str, str]] = [
 ]
 CORE = {"description", "part_no", "profile"}
 MEASURE = {"qty", "qty_total", "length", "width", "thickness", "unit_weight", "profile"}
+PIPING = ("nps", "schedule", "rating", "end")
+
+
+def piping_text(field: str, title: str, v) -> str | None:
+    """A piping column's value as words the item price library reads: 2 -> 2", 40 -> SCH 40, 150 -> 150#."""
+    s = _txt(v)
+    if not s:
+        return None
+    n = _num(v)
+    if field == "nps" and n is not None:
+        if re.match(r"\s*dn", title, re.I):
+            return f"DN{n:g}"
+        return f'{n:g}"'
+    if field == "schedule" and not re.search(r"sch|#|lb|class", s, re.I):
+        return f"SCH {s}"
+    if field == "rating" and n is not None:
+        return f"{n:g}#"
+    return s
 
 
 def field_of(title: str) -> str | None:
@@ -136,6 +160,7 @@ class NeedLine:
     sets: float | None = None   # how many of that block are ordered (qty is per one block)
     spec_material: str | None = None   # stated once in the BOM header: 'Material: S275'
     spec_finish: str | None = None     # 'Coating: HDG only'
+    piping: str | None = None   # piping MTO columns as words: '2" SCH 40 150# RF'
     sources: str = ""           # which value came from which column / parse, e.g. "t:parsed(desc)"
     flags: list = field(default_factory=list)
 
@@ -270,6 +295,8 @@ def read_rows(rows: list[tuple], file_label: str, sheet: str) -> list[NeedLine]:
             by.setdefault(f, []).append(c)
         return by
     by_field = fields(cols)
+    titles = {c: " ".join(_txt(rows[k][c]) or "" for k in range(start, start + span) if c < len(rows[k]))
+              for c in cols}
     out, blanks = [], 0
     blocks, specs = block_counts(rows), sheet_specs(rows)
     for r_i in range(start + span, len(rows)):
@@ -344,6 +371,10 @@ def read_rows(rows: list[tuple], file_label: str, sheet: str) -> list[NeedLine]:
             ln.block, ln.sets = blocks[r_i]
             src.append("sets:block count")
         ln.spec_material, ln.spec_finish = specs.get("material"), specs.get("finish")
+        pip = [piping_text(f, titles.get(by_field[f][0], ""), get(f)) for f in PIPING if f in by_field]
+        if any(pip):
+            ln.piping = " ".join(p for p in pip if p)
+            src.append("piping:cols")
         ln.sources = "; ".join(src)
         out.append(ln)
     return _weights_per_line_or_unit(out)
@@ -371,7 +402,7 @@ def _weights_per_line_or_unit(lines: list[NeedLine]) -> list[NeedLine]:
     return lines
 
 
-UEM_PATH = re.compile(r"(^|[\\/])(R\d+|proposals?|offer[^\\/]*|costing|estimation)([\\/]|$)|^UEM_|price|priced", re.I)
+UEM_PATH = re.compile(r"(^|[\\/])(R\d+|proposals?|offer[^\\/]*|costing|estimation)([\\/]|$)|^UEM_|price|priced|costing", re.I)
 
 
 def is_uem_file(rel_path: str) -> bool:
@@ -406,7 +437,8 @@ def to_rows(lines: list[NeedLine]) -> list[dict]:
 
 
 NEED_VALS = ["description", "profile", "material", "qty", "unit", "length_mm", "width_mm", "thickness_mm",
-             "unit_weight_kg", "total_weight_kg", "kind", "size_text", "block", "sets", "spec_material", "spec_finish"]
+             "unit_weight_kg", "total_weight_kg", "kind", "size_text", "block", "sets", "spec_material", "spec_finish",
+             "piping"]
 
 
 def need_from_lines(L):
@@ -414,11 +446,13 @@ def need_from_lines(L):
     on several sheets, drawings and copies of a file. Keep the line with the most filled fields.
     L: a DataFrame of to_rows() lines with an inquiry_id column."""
     L = L.copy()
-    for c in ("block", "sets", "spec_material", "spec_finish", "sources"):
+    for c in ("block", "sets", "spec_material", "spec_finish", "sources", "piping"):
         if c not in L.columns:
             L[c] = None
     # an item is the same item only within the same block (support type): the angle of type A/B-1 is not B-2's
-    L["key"] = (L["part_no"].fillna(L["description"].fillna("") + " | " + L["size_text"].fillna(""))
+    # piping MTO: 'Elbow 90' comes in many sizes; the size sits in its own column (profile) or the piping words
+    size = L["size_text"].fillna(L["profile"].where(L["size_text"].isna() & L["piping"].notna()).fillna(""))
+    L["key"] = (L["part_no"].fillna(L["description"].fillna("") + " | " + size + " | " + L["piping"].fillna(""))
                 + " @ " + L["block"].fillna(""))
     L["filled"] = L[NEED_VALS].notna().sum(axis=1)
     L["total_qty"] = L["sources"].fillna("").str.contains("qty:total col")   # an order total beats per-system lines
