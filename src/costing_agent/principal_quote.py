@@ -166,6 +166,7 @@ def read_quote(path: Path, rel: str | None = None) -> Quote:
 def find_quotes(folder: Path) -> list[Quote]:
     """Every file in the folder that reads as a priced quote (not ours), best first: most priced lines, then the
     latest revision ('R1' over 'R0')."""
+    from .rfq_draft import OUR_FOLDERS
     from .rfq_items import OUR_LETTER
     folder = Path(folder)
     out = []
@@ -173,6 +174,8 @@ def find_quotes(folder: Path) -> list[Quote]:
         if p.suffix.lower() not in (".pdf", ".xlsx", ".xlsm") or "~$" in p.name or OURS.search(p.name):
             continue
         rel = str(p.relative_to(folder))
+        if OUR_FOLDERS.search(str(Path(rel).parent)) or OURS.search(str(Path(rel).parent)):
+            continue                                    # PROPOSAL\R0\...: our own price sheets
         try:
             q = read_quote(p, rel)
         except Exception:
