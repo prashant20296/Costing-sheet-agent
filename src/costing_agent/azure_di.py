@@ -11,13 +11,56 @@ The documents go to the company's own Azure resource only.
 """
 from __future__ import annotations
 
+import csv
 import hashlib
 import json
 import os
 import re
+from datetime import date
 from pathlib import Path
 
 CACHE = Path("data/interim/azure_di")
+LEDGER = Path("data/interim/azure_spend.csv")
+MAX_DOC_PAGES = 2            # the free tier reads 2 pages of a document; S0 would read (and bill) all of them
+USD_PER_PAGE = {True: 0.016, False: 0.010}   # S0 list price Dec 2026: Layout $10 + high resolution $6 per 1,000
+DEFAULT_CAP_USD = 25.0       # per calendar month; AZURE_DI_MONTHLY_CAP_USD in .env changes it
+
+
+class SpendingCapReached(RuntimeError):
+    pass
+
+
+def monthly_cap(env_file: Path | None = None) -> float:
+    v = os.environ.get("AZURE_DI_MONTHLY_CAP_USD")
+    path = env_file or Path(".env")
+    if v is None and path.is_file():
+        m = re.search(r"^\s*AZURE_DI_MONTHLY_CAP_USD\s*=\s*[\"']?([\d.]+)", path.read_text(encoding="utf-8"), re.M)
+        v = m.group(1) if m else None
+    return float(v) if v is not None else DEFAULT_CAP_USD
+
+
+def spent_this_month(ledger: Path = LEDGER, today: date | None = None) -> float:
+    if not ledger.is_file():
+        return 0.0
+    month = (today or date.today()).strftime("%Y-%m")
+    with open(ledger, encoding="utf-8", newline="") as fh:
+        return sum(float(r["usd"]) for r in csv.DictReader(fh) if r["date"].startswith(month))
+
+
+def book(pages: int, high_res: bool, name: str, ledger: Path = LEDGER) -> None:
+    """Write the cost down BEFORE the call, or refuse it. Azure budgets only send e-mails, hours later: this is
+    the only thing that stops spending. Free-tier pages are booked at the paid price too (errs on the safe side)."""
+    usd, cap, spent = pages * USD_PER_PAGE[high_res], monthly_cap(), spent_this_month(ledger)
+    if spent + usd > cap:
+        raise SpendingCapReached(f"Azure cap: USD {spent:.2f} of {cap:.2f} used this month, {pages} more pages "
+                                 f"would cost {usd:.2f}; not sent")
+    new = not ledger.is_file()
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    with open(ledger, "a", encoding="utf-8", newline="") as fh:
+        w = csv.writer(fh)
+        if new:
+            w.writerow(["date", "file", "pages", "usd"])
+        w.writerow([date.today().isoformat(), name, pages, f"{usd:.4f}"])
 
 
 def settings(env_file: Path | None = None) -> tuple[str, str]:
@@ -49,6 +92,10 @@ def analyze(path: Path, high_res: bool = True, cache: Path = CACHE) -> tuple[dic
     out = cache / f"{file_key(path)}.json"
     if out.is_file():
         return json.loads(out.read_text(encoding="utf-8")), True
+    import pymupdf
+    with pymupdf.open(path) as doc:
+        n = min(MAX_DOC_PAGES, doc.page_count)
+    book(n, high_res, Path(path).name)
     from azure.ai.documentintelligence import DocumentIntelligenceClient
     from azure.ai.documentintelligence.models import DocumentAnalysisFeature, DocumentContentFormat
     from azure.core.credentials import AzureKeyCredential
@@ -58,7 +105,7 @@ def analyze(path: Path, high_res: bool = True, cache: Path = CACHE) -> tuple[dic
 
     def run(features):
         with open(path, "rb") as fh:
-            return client.begin_analyze_document("prebuilt-layout", fh, features=features,
+            return client.begin_analyze_document("prebuilt-layout", fh, features=features, pages=f"1-{n}",
                                                  output_content_format=DocumentContentFormat.MARKDOWN).result()
     try:
         result = run([DocumentAnalysisFeature.OCR_HIGH_RESOLUTION] if high_res else None)

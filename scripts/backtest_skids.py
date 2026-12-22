@@ -13,13 +13,16 @@ from statistics import median
 import pandas as pd
 
 sys.path.insert(0, "src")
+from costing_agent.cli import SKID_LIBRARY  # noqa: E402
 from costing_agent.item_rates import kind_of, load_library, per_set_weight  # noqa: E402
 from costing_agent.skids import load_job_ratios, make_skid_draft  # noqa: E402
 
 # usage: python scripts/backtest_skids.py [TEST_PACKAGES] [LIBRARY_PACKAGES] [ADD_ON_JOB_PACKAGES]
 #        e.g. 10,11 2,3,4,5,10,11 10,11
 TEST = [int(x) for x in (sys.argv[1] if len(sys.argv) > 1 else "2,3,4,5").split(",")]
-LIBP = [int(x) for x in (sys.argv[2] if len(sys.argv) > 2 else "2,3,4,5").split(",")]
+# default library = what the tool itself prices these packages from (cli.SKID_LIBRARY); another one is an experiment
+LIBP = ([int(x) for x in sys.argv[2].split(",")] if len(sys.argv) > 2
+        else sorted({q for p in TEST for q in SKID_LIBRARY[p]}))
 JOBP = [int(x) for x in (sys.argv[3] if len(sys.argv) > 3 else ",".join(map(str, LIBP))).split(",")]  # add-on jobs
 DIRS = [Path(f"data/interim/packages/pkg{p}/batch") for p in LIBP]
 lib, jobs = load_library(DIRS), load_job_ratios([Path(f"data/interim/packages/pkg{p}/batch") for p in JOBP])

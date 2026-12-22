@@ -101,9 +101,31 @@ if j6.is_file():
                    within_20_job=f"{(g <= 20).mean():.0%}",
                    note="input = principal prices on the past sheet; yardstick = that sheet's quoted prices; "
                         "without a principal quote P6 is not priced (past lists mix currencies and units)")
+# the same jobs drafted from the customer's RFQ folder alone (no take-off, no offer wording): what a new inquiry gets
+for f, gap in ((IN / "backtest_skids_rfq_jobs.csv", "vs_costing_pct"), (IN / "backtest_rfq_items_jobs.csv", "gap_pct")):
+    if not f.is_file():
+        continue
+    j = pd.read_csv(f, dtype={"inquiry_id": str})
+    for p, g in j.groupby("pkg"):
+        d = g.loc[g["status"] == "drafted", gap].dropna().abs() if gap in g else pd.Series(dtype=float)
+        rows[int(p[3:])].update(rfq_only_drafted=f"{len(d)} of {len(g)}",
+                                rfq_only_gap_pct=round(d.median(), 1) if len(d) else None,
+                                rfq_only_within_20=int((d <= 20).sum()))
+q6 = IN / "backtest_p6_quotes.csv"
+if q6.is_file() and j6.is_file():
+    q = pd.read_csv(q6, dtype={"inquiry_id": str})
+    m = q[q["status"] == "drafted"].merge(pd.read_csv(j6, dtype={"inquiry_id": str})[["inquiry_id", "quoted_aed"]],
+                                          on="inquiry_id")
+    d = (100 * (m["draft_aed"] / m["quoted_aed"] - 1)).abs()
+    rows[6].update(rfq_only_drafted=f"{(q['status'] == 'drafted').sum()} of {len(q)}",
+                   rfq_only_gap_pct=round(d.median(), 1) if len(d) else None, rfq_only_within_20=int((d <= 20).sum()))
+    rows[6]["note"] += (f"; from the quote file in the folder: only {len(d)} jobs have a quoted total to compare with "
+                        f"({', '.join(m['inquiry_id'])})")
 T = pd.DataFrame(rows.values()).sort_values("inquiries", ascending=False)
 T["updated"] = date.today().isoformat()
 T.to_csv(IN / "accuracy_by_package.csv", index=False)
-(IN / "accuracy_by_package.md").write_text("# Accuracy per package (draft vs offer sent)\n\n" + T.to_markdown(index=False),
+(IN / "accuracy_by_package.md").write_text("# Accuracy per package\n\n"
+    "median_gap_job_pct: item list / wording given (past BOQ, offer wording, customer BOM; see note). "
+    "rfq_only_*: drafted from the RFQ folder alone.\n\n" + T.to_markdown(index=False),
                                           encoding="utf-8")
 print(T.drop(columns=["note", "updated"]).to_string(index=False))
