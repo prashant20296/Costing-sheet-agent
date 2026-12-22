@@ -72,7 +72,7 @@ for j in order[A:N]:
         near = [(p.unit_price, i["quantity"]) for i, p in zip(r.items, d.items) if p.unit_price]
         unit = main["total"] / main["qty"]
         if near:
-            best = max(near)                                # the pole, not a loose sock
+            best = max(near, key=lambda x: x[0])            # the pole, not a loose sock
             row.update(offer_qty=main["qty"], read_qty=best[1], offer_unit=round(unit), read_unit=best[0],
                        unit_gap_pct=round(100 * (best[0] / unit - 1), 1))
     for ln in lines:
