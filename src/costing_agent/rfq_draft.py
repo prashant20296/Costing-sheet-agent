@@ -20,7 +20,7 @@ import pandas as pd
 from .rfq_bom import is_uem_file, mark_template_sheets, need_from_lines, read_bom, to_rows
 
 SETS_IN_NAME = re.compile(r"(?:frame|support|structure|stand)s?\s+(\d{1,4})\s*(?:sets?|nos?\.?)\b", re.I)
-OUR_FOLDERS = re.compile(r"(^|[\\/])(proposal|r\d{1,2}|costing|offer|quotation)([\\/]|$)", re.I)
+OUR_FOLDERS = re.compile(r"(^|[\\/])(proposal|r\d{1,2}|costing|offer|quotation|uem[ _-]+\d{4,5})([\\/]|$)", re.I)
 
 
 @dataclass
@@ -66,8 +66,10 @@ def read_rfq_folder(folder: Path, inquiry_id: str, sets: list[str] | None = None
     wanted = parse_sets(sets)
     res = RfqRead(pd.DataFrame())
     excel, drawing = [], []
-    for p in customer_files(folder):
-        rel = str(p.relative_to(folder))
+    from .rfq_files import rfq_files
+    for p, rel in rfq_files(folder, res.report):      # old Excel files, mail attachments and archives included
+        if p.suffix.lower() not in (".pdf", ".xlsx", ".xlsm"):
+            continue
         if p.suffix.lower() in (".xlsx", ".xlsm"):
             try:
                 got = to_rows(read_bom(p, rel))

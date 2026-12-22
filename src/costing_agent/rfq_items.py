@@ -14,7 +14,7 @@ import re
 from pathlib import Path
 
 from .enclosure import _QTY, items_from_rfq_text, parse_dims, rfq_text_lines
-from .rfq_draft import customer_files
+from .rfq_files import rfq_files
 
 MAX_PAGES = 5
 
@@ -24,9 +24,7 @@ def rfq_lines(folder: Path) -> list[tuple[str, float | None, str]]:
     from .rfq_bom import read_bom
     folder = Path(folder)
     out = []
-    files = customer_files(folder) + [p for p in sorted(folder.rglob("*.docx")) if "~$" not in p.name]
-    for p in files:
-        rel = str(p.relative_to(folder))
+    for p, rel in rfq_files(folder):                  # mails, old Office files and archives included
         if p.suffix.lower() in (".xlsx", ".xlsm"):
             try:
                 for ln in read_bom(p, rel):
@@ -36,7 +34,8 @@ def rfq_lines(folder: Path) -> list[tuple[str, float | None, str]]:
             except Exception:
                 pass
             continue
-        lines = rfq_text_lines([p], max_pages=MAX_PAGES)
+        lines = (p.read_text(encoding="utf-8", errors="replace").splitlines() if p.suffix == ".txt"
+                 else rfq_text_lines([p], max_pages=MAX_PAGES))
         if p.suffix.lower() == ".pdf" and sum(len(x.strip()) for x in lines) < 200:
             lines += _azure_lines(p)
         if OUR_LETTER.search(" ".join(lines[:200])):

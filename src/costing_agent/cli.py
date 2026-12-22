@@ -436,6 +436,22 @@ def _draft_rfq_lines(a, folder: Path, inq: str, pkg: int) -> None:
         rows = [(" ".join(x for x in (ln.description, ln.profile) if x), ln.qty) for ln in
                 read_bom(Path(a.takeoff), Path(a.takeoff).name) if ln.description]
         print(f"  item sheet {a.takeoff}: {len(rows)} items")
+    elif a.ai:
+        from .rfq_ai import item_text, read_rfq
+        name = {1: "Enclosures & Shelters", 7: "Windsocks & Poles", 9: "GRP & Sunshades"}[pkg]
+        r = read_rfq(folder, inq, name, scans=a.azure)
+        for label, role in r.documents:
+            print(f"  {role.replace('_', ' ')}: {label}")
+        found = [(item_text(i, pkg), i["quantity"], f"AI, {i['source']}: \"{i['quote'][:80]}\""
+                  + ("" if i["quantity_stated"] or not i["quantity"] else " - quantity likely, CHECK")) for i in r.items]
+        for t in r.flags + [f"ask / check: {u}" for u in r.unclear]:
+            print("  ! " + t)
+        sheet = write_item_sheet(a.out.parent / "takeoff" / f"{inq}_items.xlsx", inq, pkg, found)
+        print(f"  {len(found)} items, AI cost USD {r.usd:.4f}; item sheet to check: {sheet}")
+        if not found:
+            raise SystemExit("the model found no items: fill in the item sheet, then "
+                             f"`costing-agent draft-rfq {inq} --takeoff {sheet}`")
+        rows = [(t, q) for t, q, _f in found]
     else:
         lines = rfq_lines(folder)
         if pkg == 1:
@@ -574,6 +590,9 @@ def main(argv: list[str] | None = None) -> None:
                     help="frames per drawing: 'part of file name=count', e.g. 4-Module=100 5-Module=100")
     p8.add_argument("--azure", action="store_true",
                     help="read scanned / outlined drawings with Azure Layout (free tier; cached answers cost nothing)")
+    p8.add_argument("--ai", action="store_true",
+                    help="packages 1, 7, 9: read the RFQ with the language model on our Azure Foundry (about USD 0.01; "
+                         "monthly cap AZURE_FOUNDRY_MONTHLY_CAP_USD, default 25)")
     p8.add_argument("--azure-max-pages", type=int, default=10,
                     help="free-tier pages this run may spend on drawings not read before (default 10)")
     p8.add_argument("--as-new", action="store_true",

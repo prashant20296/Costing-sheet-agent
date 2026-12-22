@@ -16,7 +16,7 @@ from pathlib import Path
 import pandas as pd
 
 from .enclosure import text_similarity
-from .rfq_draft import customer_files
+from .rfq_files import rfq_files
 
 TEXT_CACHE = Path("data/interim/rfq_text")
 MAX_CHARS = 120_000          # per inquiry: specs run to hundreds of pages; the start holds the scope
@@ -56,12 +56,12 @@ def rfq_text(folder: Path) -> str:
     """All readable customer words of one RFQ folder (capped)."""
     folder = Path(folder)
     parts = []
-    files = customer_files(folder) + [p for p in sorted(folder.rglob("*.docx"))
-                                      if p not in customer_files(folder)]
-    for p in files:
-        parts.append(p.stem.replace("_", " "))
+    for p, label in rfq_files(folder):
+        parts.append(re.sub(r"[_\\/>]+", " ", label))
         try:
-            if p.suffix.lower() == ".pdf":
+            if p.suffix.lower() == ".txt":
+                parts.append(p.read_text(encoding="utf-8", errors="replace"))
+            elif p.suffix.lower() == ".pdf":
                 parts.append(_pdf_text(p))
             elif p.suffix.lower() in (".xlsx", ".xlsm"):
                 parts.append(_excel_text(p))
