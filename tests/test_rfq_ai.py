@@ -99,3 +99,31 @@ def test_mail_and_zip_are_opened(tmp_path, monkeypatch):
     assert [l for _, l in got] == ["a.eml > mail.txt", "b.zip > list.xlsx"]
     assert "6 nos windsock" in got[0][0].read_text(encoding="utf-8")
     assert all((tmp_path / "conv") in p.parents for p, _ in got)
+
+
+def test_dropped_connection_is_retried_and_stays_booked(tmp_path, monkeypatch):
+    import requests
+    _env(monkeypatch)
+    monkeypatch.setattr(foundry.time, "sleep", lambda s: None)
+    replies = iter([requests.exceptions.ConnectionError("reset"), _Reply()])
+
+    def post(*a, **k):
+        r = next(replies)
+        if isinstance(r, Exception):
+            raise r
+        return r
+    monkeypatch.setattr(requests, "post", post)
+    led = tmp_path / "l.csv"
+    assert foundry.ask("s", "u", {}, "t", cache=tmp_path, ledger=led)[0] == {"ok": 1}
+    assert spent_this_month(led) > (1000 * .75 + 100 * 4.5) / 1e6     # the lost call is still counted
+
+
+def test_enclosure_needs_three_sizes_and_reads_the_checked_ones():
+    from costing_agent.enclosure import item_from_text, parse_dims
+    box = _item(kind="enclosure", description="WHCP - 2100 (H) X 1750 (W) X 800 (D)", material="SS316",
+                length_mm=1750, width_mm=800, height_mm=None)
+    assert item_from_text(rfq_ai.item_text(box, 1)) is None          # one face only would price far too low
+    full = {**box, "height_mm": 2100, "description": "Shelter 2000X2000X2500"}
+    assert parse_dims(rfq_ai.item_text(full, 1)) == (1750, 800, 2100)
+    frame = _item(kind="other", description="frame", length_mm=1200, width_mm=900)
+    assert parse_dims(rfq_ai.item_text(frame, 1))[:2] == (1200, 900)

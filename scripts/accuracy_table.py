@@ -111,6 +111,13 @@ for f, gap in ((IN / "backtest_skids_rfq_jobs.csv", "vs_costing_pct"), (IN / "ba
         rows[int(p[3:])].update(rfq_only_drafted=f"{len(d)} of {len(g)}",
                                 rfq_only_gap_pct=round(d.median(), 1) if len(d) else None,
                                 rfq_only_within_20=int((d <= 20).sum()))
+# the language-model RFQ reader (rfq_ai), judged only on the jobs its prompt was NOT tuned on
+for p, f in ((1, "trial_rfq_ai_p1_20-120.csv"), (7, "trial_rfq_ai_p7_20-46.csv")):
+    if (IN / f).is_file():
+        t = pd.read_csv(IN / f, dtype={"inquiry_id": str})
+        d = t.loc[t["status"] == "drafted", "gap_pct"].dropna().abs()
+        rows[p].update(rfq_ai_drafted=f"{len(d)} of {len(t)} unseen", rfq_ai_gap_pct=round(d.median(), 1),
+                       rfq_ai_within_20=int((d <= 20).sum()))
 q6 = IN / "backtest_p6_quotes.csv"
 if q6.is_file() and j6.is_file():
     q = pd.read_csv(q6, dtype={"inquiry_id": str})
@@ -126,6 +133,7 @@ T["updated"] = date.today().isoformat()
 T.to_csv(IN / "accuracy_by_package.csv", index=False)
 (IN / "accuracy_by_package.md").write_text("# Accuracy per package\n\n"
     "median_gap_job_pct: item list / wording given (past BOQ, offer wording, customer BOM; see note). "
-    "rfq_only_*: drafted from the RFQ folder alone.\n\n" + T.to_markdown(index=False),
+    "rfq_only_*: drafted from the RFQ folder alone, line rules. rfq_ai_*: the same with the language-model reader, "
+    "on jobs it was not tuned on (gap vs offer total).\n\n" + T.to_markdown(index=False),
                                           encoding="utf-8")
 print(T.drop(columns=["note", "updated"]).to_string(index=False))

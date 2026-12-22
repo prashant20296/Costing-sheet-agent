@@ -95,8 +95,17 @@ def ask(system: str, user: str, schema: dict, what: str, max_output: int = 6000,
     sent = False
     try:
         for attempt in range(6):
-            r = requests.post(base_url(cfg["AZURE_FOUNDRY_ENDPOINT"]) + "/chat/completions", json=body, timeout=180,
-                              headers={"api-key": cfg["AZURE_FOUNDRY_KEY"]})
+            try:
+                r = requests.post(base_url(cfg["AZURE_FOUNDRY_ENDPOINT"]) + "/chat/completions", json=body,
+                                  timeout=180, headers={"api-key": cfg["AZURE_FOUNDRY_KEY"]})
+            except requests.exceptions.ConnectionError:
+                # the dropped call may still be billed: it stays booked at its worst case, the retry books its own
+                if attempt == 5:
+                    raise
+                reserve(worst, float(cfg.get("AZURE_FOUNDRY_MONTHLY_CAP_USD") or DEFAULT_CAP_USD),
+                        what + " (retry after a dropped connection)", ledger)
+                time.sleep(5 * 2 ** attempt)
+                continue
             if r.status_code == 429 or r.status_code >= 500:      # speed limit: wait as told, not billed
                 time.sleep(min(float(r.headers.get("retry-after") or 5 * 2 ** attempt), 65))
                 continue
