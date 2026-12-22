@@ -402,7 +402,10 @@ def _weights_per_line_or_unit(lines: list[NeedLine]) -> list[NeedLine]:
     return lines
 
 
-UEM_PATH = re.compile(r"(^|[\\/])(R\d+|proposals?|offer[^\\/]*|costing|estimation)([\\/]|$)|^UEM_|price|priced|costing", re.I)
+# 'UEM Offer 11706 R0 ....docx', 'UEM-12049-R0_Offer.xlsx', '11725- Pricing.xlsx', '110314-TECHNO COMMERCIAL
+# COMPLIANCE.xlsx' were read as customer files (22 Dec). A supplier's 'Unifab_OFFER_...' stays: P6 needs it.
+UEM_PATH = re.compile(r"(^|[\\/])(R\d+|proposals?|offer[^\\/]*|costing|estimation)([\\/]|$)|^UEM[\s_-]|price|pricing|"
+                      r"priced|costing|techno[\s_-]*commercial", re.I)
 
 
 def is_uem_file(rel_path: str) -> bool:

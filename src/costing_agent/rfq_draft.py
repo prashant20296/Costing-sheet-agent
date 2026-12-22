@@ -56,6 +56,12 @@ def customer_files(folder: Path) -> list[Path]:
     return out
 
 
+def _qty_share(lines) -> float:
+    """Share of parts-list lines that carry a quantity."""
+    rows = to_rows(lines)
+    return sum(bool(r.get("qty")) for r in rows) / len(rows) if rows else 0.0
+
+
 def read_rfq_folder(folder: Path, inquiry_id: str, sets: list[str] | None = None,
                     azure: bool = False, azure_max_pages: int = 10, per_set: bool = True) -> RfqRead:
     """azure_max_pages: free-tier pages this run may spend on files not read before (cached ones are free);
@@ -94,7 +100,18 @@ def read_rfq_folder(folder: Path, inquiry_id: str, sets: list[str] | None = None
                 if pages:
                     di, lines = read_drawing_di_pages(p, rel, pages)
                     res.azure_pages += di.di_pages
-            said = spec_finish_lines(p) if info.text_pages else []
+            elif lines and azure and info.text_pages and _qty_share(lines) < 0.5:
+                # the text layer found the list but lost its quantity column (13369: thickness read, qty blank,
+                # draft AED 0); Azure reads the table as drawn
+                from .azure_di import parts_list_pages
+                pages = parts_list_pages(p) or parts_list_pages(p, loose=True)
+                if pages and _within_budget(p, pages, res, azure_max_pages):
+                    di, better = read_drawing_di_pages(p, rel, pages)
+                    res.azure_pages += di.di_pages
+                    if _qty_share(better) > _qty_share(lines):
+                        lines = better
+                        res.report.append(f"{rel}: quantities missing in the PDF text, parts list read by Azure")
+            said =spec_finish_lines(p) if info.text_pages else []
         except Exception as e:
             res.report.append(f"{rel}: not read ({type(e).__name__})")
             continue

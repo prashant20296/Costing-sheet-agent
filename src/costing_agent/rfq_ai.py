@@ -218,10 +218,31 @@ def item_text(it: dict, pkg: int) -> str:
     return " ".join(p for p in (words, it["material"], size) if p)
 
 
+def p1_item(it: dict, tabs=None):
+    """A package 1 item read by the model -> EncItem for the price model, or None (no usable size).
+    One missing size of a box is taken from similar past boxes (flagged); 13 of 100 unseen jobs had no draft for
+    want of one size (22 Dec trial)."""
+    from .enclosure import item_from_text
+    it, note = p1_completed(it, tabs)
+    e = item_from_text(item_text(it, 1), it["quantity"])
+    if e is not None and note:
+        e.flags.append(note)
+    return e
+
+
+def p1_completed(it: dict, tabs=None) -> tuple[dict, str | None]:
+    """The item with one missing box size filled from similar past boxes, and the note saying so (else None)."""
+    from .enclosure import complete_size
+    if it["kind"] not in ("enclosure", "shelter") or tabs is None:
+        return it, None
+    dims, note = complete_size([it["length_mm"], it["width_mm"], it["height_mm"]], it["description"], tabs)
+    return {**it, "length_mm": dims[0], "width_mm": dims[1], "height_mm": dims[2]}, note
+
+
 # ----------------------------------------------------------------------------- take-off (packages 2-5, 10, 11)
 _TAKEOFF_ITEM = {"type": "object", "additionalProperties": False,
                  "required": ["description", "kind", "size_in", "schedule", "rating", "material", "weight_kg",
-                              "quantity", "uom", "quantity_stated", "document", "quote"],
+                              "length_m", "quantity", "uom", "quantity_stated", "document", "quote"],
                  "properties": {
                      "description": {"type": "string", "description": "the item in the customer's words, one line"},
                      "kind": {"type": "string", "enum": ["pipe", "fitting", "flange", "valve", "instrument", "pump",
@@ -233,6 +254,9 @@ _TAKEOFF_ITEM = {"type": "object", "additionalProperties": False,
                      "rating": {"type": ["string", "null"], "description": "pressure class, e.g. 150, 300, 600"},
                      "material": {"type": ["string", "null"], "description": "e.g. SS316L, A106 Gr.B, CuNi 90/10"},
                      "weight_kg": {"type": ["number", "null"], "description": "total weight if the document gives it"},
+                     "length_m": {"type": ["number", "null"],
+                                  "description": "pipe and steel sections: total length in metres (all pieces), if "
+                                                 "the documents give lengths; else null"},
                      "quantity": {"type": ["number", "null"]},
                      "uom": {"type": "string", "enum": ["nos", "m", "kg", "set", "lot"]},
                      "quantity_stated": {"type": "boolean"},
@@ -290,7 +314,41 @@ def takeoff_need(items: list[dict]) -> list[dict]:
         if it["kind"] == "service":
             parts.insert(0, "Testing:" if not re.match(r"\s*(test|ndt|paint|inspect)", it["description"], re.I)
                          else None)
-        out.append({"description": " ".join(p for p in parts if p), "qty": it["quantity"] or 1.0, "uom": it["uom"],
-                    "material": it["material"], "weight_kg": it["weight_kg"] if it["uom"] == "kg" or
-                    it["kind"] in ("structural_steel", "plate") else None})
+        desc = " ".join(p for p in parts if p)
+        qty, uom, kg, note = it["quantity"] or 1.0, it["uom"], it["weight_kg"], None
+        length = it.get("length_m")
+        if it["kind"] == "pipe":
+            if length:                                  # the library prices pipe per metre
+                qty, uom = length, "m"
+            elif uom != "m":
+                note = "pipe length not given: priced per piece, check"
+        if it["kind"] in ("structural_steel", "plate") and not kg:
+            kg = _steel_kg(it["description"], length)
+            if kg is None:              # not priced by wording: 'SKID ENCLOSURE 8 lot' took a whole skid's price
+                note, qty = "no weight or length: estimator to weigh", 0.0
+                desc = "[weight needed] " + desc
+        out.append({"description": desc, "qty": qty, "uom": uom, "material": it["material"], "weight_kg": kg,
+                    "kind": it["kind"], "bought_out": it["kind"] in BOUGHT_OUT_KINDS, "note": note})
     return out
+
+
+# RFQ lists of skids name the equipment (pumps, tanks, analyzers, panels): our past costings seldom carry it as a
+# priced line (10 of 128 jobs price a pump; often it is free issue or quoted by the supplier per job). Kept apart.
+BOUGHT_OUT_KINDS = {"pump", "tank_or_vessel", "filter_or_strainer", "equipment_other", "instrument", "electrical"}
+
+
+def _steel_kg(desc: str, length_m: float | None) -> float | None:
+    """Weight of a steel section line from its size words and total length."""
+    from .generator import section_kg_per_m
+    from .steel_tables import standard_kg_per_m
+    if not length_m:
+        return None
+    std = standard_kg_per_m(desc)
+    if std:
+        return round(std[0] * length_m, 1)
+    t = desc.lower()
+    kind = next((k for k, pat in (("hollow", r"\bshs|\brhs|\bchs|hollow|tube"), ("channel", r"channel|\bpfc|\bupn|\bc\s*\d"),
+                                  ("angle", r"angle|\bl\s*\d"), ("beam", r"\bub\b|\buc\b"), ("flat", r"flat|\bfb\b"))
+                 if re.search(pat, t)), None)
+    kgm = section_kg_per_m(kind, re.sub(r"^[^\d]*", "", desc)) if kind else None
+    return round(kgm * length_m, 1) if kgm else None

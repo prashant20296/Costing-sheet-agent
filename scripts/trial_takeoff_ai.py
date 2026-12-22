@@ -19,7 +19,7 @@ import pandas as pd
 sys.path.insert(0, "src")
 from costing_agent.azure_di import LEDGER as DI_LEDGER, spent_this_month  # noqa: E402
 from costing_agent.foundry import LEDGER, SpendingCapReached  # noqa: E402
-from costing_agent.item_rates import load_library  # noqa: E402
+from costing_agent.item_rates import load_library, price_one  # noqa: E402
 from costing_agent.rfq_ai import read_takeoff, takeoff_need  # noqa: E402
 from costing_agent.skids import load_job_ratios, make_skid_draft  # noqa: E402
 
@@ -82,15 +82,28 @@ for j in order[A:N]:
         continue
     lib, ratios = library(pkg)
     need = takeoff_need(r.items)
-    d = make_skid_draft(j, need, lib, ratios, pkg=pkg, exclude_job=j)
-    for i, (it, pl) in enumerate(zip(r.items, d.lines)):
-        lines_out.append({"inquiry_id": j, "kind": it["kind"], "text": pl.description[:120], "qty": it["quantity"],
-                          "uom": it["uom"], "unit_price": pl.unit_price, "amount": pl.amount, "how": pl.how,
-                          "quote": it["quote"][:100]})
+    fab = [n for n in need if not n["bought_out"]]
+    bo = [price_one(n["description"], n["qty"], n["uom"], lib, material=n["material"], exclude=j)
+          for n in need if n["bought_out"]]
+    bought = round(sum(pl.amount or 0 for pl in bo if pl.how == "same key"), 2)   # option: only close matches
+    for n, pl in zip([n for n in need if n["bought_out"]], bo):
+        lines_out.append({"inquiry_id": j, "kind": n["kind"], "text": "BOUGHT-OUT " + n["description"][:110],
+                          "qty": n["qty"], "uom": n["uom"], "unit_price": pl.unit_price, "amount": pl.amount,
+                          "how": pl.how})
+    if not fab:
+        out.append({**row, "status": "only bought-out items", "bought_out": bought, "lines": len(need)})
+        continue
+    d = make_skid_draft(j, fab, lib, ratios, pkg=pkg, exclude_job=j)
+    for n, pl in zip(fab, d.lines):
+        lines_out.append({"inquiry_id": j, "kind": n["kind"], "text": pl.description[:120], "qty": n["qty"],
+                          "uom": n["uom"], "kg": n["weight_kg"], "unit_price": pl.unit_price, "amount": pl.amount,
+                          "how": pl.how, "note": n["note"]})
     priced = sum(pl.unit_price is not None for pl in d.lines)
     out.append({**row, "status": "drafted", "lines": len(d.lines), "priced_pct": round(100 * priced / len(d.lines)),
+                "bought_out_lines": len(bo), "bought_out": bought,
                 "qty_missing": sum(i["quantity"] is None for i in r.items), "material": d.material,
-                "draft": d.final_total, "gap_pct": round(100 * (d.final_total / cost - 1), 1)})
+                "draft": d.final_total, "gap_pct": round(100 * (d.final_total / cost - 1), 1),
+                "gap_with_bought_out_pct": round(100 * ((d.final_total + bought) / cost - 1), 1)})
 T = pd.DataFrame(out)
 T.to_csv(f"data/interim/trial_takeoff_ai_{A}-{N}.csv", index=False)
 pd.DataFrame(lines_out).to_csv(f"data/interim/trial_takeoff_ai_{A}-{N}_lines.csv", index=False)
@@ -99,7 +112,8 @@ D = T[T["status"] == "drafted"]
 for name, g in list(D.groupby("pkg")) + [("all", D)]:
     print(f"{name}: {len(g)} jobs | model median |gap| vs own costing {g['gap_pct'].abs().median():.0f} %, within 20 %: "
           f"{(g['gap_pct'].abs() <= 20).sum()} | RFQ rules {g['rules_gap_pct'].abs().median():.0f} % "
-          f"({g['rules_gap_pct'].notna().sum()} jobs) | own BOQ {g['own_boq_gap_pct'].abs().median():.0f} %")
+          f"({g['rules_gap_pct'].notna().sum()} jobs) | own BOQ {g['own_boq_gap_pct'].abs().median():.0f} % | "
+          f"with bought-out option {g['gap_with_bought_out_pct'].abs().median():.0f} %")
 print(f"cost of this run: AI USD {spent_this_month(LEDGER) - ai_before:.3f}, Azure pages USD "
       f"{spent_this_month(DI_LEDGER) - di_before:.3f}; this month AI {spent_this_month(LEDGER):.3f}, "
       f"pages {spent_this_month(DI_LEDGER):.3f}")

@@ -22,7 +22,7 @@ sys.path.insert(0, "src")
 from costing_agent.azure_di import LEDGER as DI_LEDGER, spent_this_month  # noqa: E402
 from costing_agent.enclosure import box_area_m2, item_from_text, load_tabs, make_enclosure_draft, parse_dims  # noqa: E402
 from costing_agent.foundry import LEDGER, SpendingCapReached  # noqa: E402
-from costing_agent.rfq_ai import item_text, read_rfq  # noqa: E402
+from costing_agent.rfq_ai import item_text, p1_item, read_rfq  # noqa: E402
 
 warnings.filterwarnings("ignore")
 A, N = (int(sys.argv[1]), int(sys.argv[2])) if len(sys.argv) > 2 else (0, 20)
@@ -69,7 +69,7 @@ for j in order[A:N]:
     for i in r.items:
         if i["kind"] not in PRICED:
             continue
-        it = item_from_text(item_text(i, 1), i["quantity"])
+        it = p1_item(i, tabs[tabs["job"] != j])          # never the job's own sizes
         (items if it else unsized).append(it or i)
         items_out.append({"inquiry_id": j, "text": item_text(i, 1), "kind": i["kind"], "qty": i["quantity"],
                           "qty_stated": i["quantity_stated"], "sized": bool(it), "quote": i["quote"],

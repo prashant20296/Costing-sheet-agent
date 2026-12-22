@@ -303,14 +303,21 @@ def _draft_rfq(a) -> None:
             customer = man.loc[inq, "customer"]
     print(f"RFQ {inq} ({customer or 'customer unknown'}): reading {folder}")
     r = read_rfq_folder(folder, inq, a.sets, azure=a.azure, azure_max_pages=a.azure_max_pages)
+    if a.takeoff:                                   # the estimator's completed take-off replaces the RFQ reading
+        from .rfq_bom import need_from_lines, read_bom, to_rows
+        rows = to_rows(read_bom(Path(a.takeoff), Path(a.takeoff).name))
+        r.need = need_from_lines(pd.DataFrame(rows).assign(inquiry_id=inq)) if rows else pd.DataFrame()
+        r.report = [f"take-off: {Path(a.takeoff).name}, {len(r.need)} lines"] + r.report
+        r.flags = [f for f in r.flags if "no parts list" not in f]
     for line in r.report:
         print("  " + line)
     if r.azure_pages:
-        print(f"  Azure free-tier pages used now: {r.azure_pages}")
+        print(f"  Azure pages used now: {r.azure_pages}")
     for f in r.flags:
         print("  ! " + f)
     if r.need.empty:
-        raise SystemExit("nothing to price")
+        _p8_no_parts_list(a, folder, inq, customer)
+        return
     leave = {inq} if a.as_new else set()
     profiles = {j: p for j, p in load_job_profiles(a.batch).items() if j not in leave}
     mj = {j: v for j, v in material_by_job(a.batch).items() if j not in leave}
@@ -323,6 +330,63 @@ def _draft_rfq(a) -> None:
           + (f" ({d.final_total / d.total_kg:,.2f} AED/kg)" if d.total_kg else "") + f", {len(d.flags)} points to check")
     for c in d.costs:
         print(f"    {c.label:<45} " + (f"{c.amount:>14,.0f}" if c.amount is not None else f"{'not priced':>14}"))
+    if not d.total_kg:
+        print("\n  ! The parts list was read, but no line has a size or weight the tool can weigh "
+              "(see the yellow rows in the draft).")
+        _p8_no_parts_list(a, folder, inq, customer, read_ok=True)
+
+
+def _p8_no_parts_list(a, folder: Path, inq: str, customer: str | None, read_ok: bool = False) -> None:
+    """No parts list in the RFQ (drawings without a list, or no customer files): show the past P8 jobs that read
+    alike with their price per kg, and write a take-off sheet started from the closest one."""
+    from .rfq_text import similar_for
+    from .skids import load_job_ratios
+    import pandas as pd
+    from .takeoff import past_job_lines, write_takeoff
+    if not read_ok:
+        print("\n  No parts list found in the customer's files: the estimator gives the quantities.")
+    best, similar = None, []
+    try:
+        jobs = load_job_ratios([a.batch])
+        near, similar = similar_for(inq, folder, jobs, customer=customer, exclude=inq if a.as_new else None)
+        best = near.iloc[0]["job"] if len(near) else None
+        if not similar and customer:                   # no customer words to compare: the customer's own jobs
+            from .generator import customer_key
+            own = jobs[(jobs["customer"].map(customer_key) == customer_key(customer)) & (jobs["job"] != inq)]
+            own = own.sort_values("job", ascending=False).head(5)
+            best = own.iloc[0]["job"] if len(own) else None
+            similar = [f"{r.job} (same customer): costing AED {r.final_total:,.0f}"
+                       + (f", {r.kg:,.0f} kg = {r.final_total / r.kg:,.2f} AED/kg" if r.kg else "")
+                       for r in own.itertuples()]
+    except Exception as e:                             # a guide only: never stop on it
+        print(f"  (similar past jobs not found: {type(e).__name__})")
+    if similar:
+        print("  Past package 8 jobs to compare with (price per kg as a guide):")
+        for line in similar:
+            print("    " + line)
+    # start the sheet from a compared job's own customer parts list (P8 costings are weight tables, so their
+    # priced lines are few); else from its costing lines
+    cands = [s.split(" ")[0] for s in similar]
+    past, need_f = [], Path("data/interim/rfq_need_pkg8_with_drawings_need.csv")
+    if need_f.is_file() and cands:
+        nd = pd.read_csv(need_f, dtype={"inquiry_id": str, "part_no": str})
+        pick = next((c for c in cands if c != inq and (nd["inquiry_id"] == c).sum() >= 5), None)
+        if pick:
+            best = pick
+            for r in nd[nd["inquiry_id"] == pick].itertuples():
+                g = lambda v: v if isinstance(v, str) else ""
+                words = " ".join(x for x in (g(r.part_no), g(r.description), g(r.profile)) if x)
+                if r.length_mm == r.length_mm and r.length_mm:
+                    words += f" L={r.length_mm:g}mm"
+                past.append({"description": words, "material": g(r.material) or None,
+                             "qty": r.qty if r.qty == r.qty else None, "unit": g(r.unit) or "pcs",
+                             "weight_kg": r.total_weight_kg if r.total_weight_kg == r.total_weight_kg else None})
+    if not past and best is not None:
+        past = past_job_lines(best, "pkg8")
+    t = write_takeoff(a.out.parent / "takeoff" / f"{inq}_takeoff.xlsx", inq, [], "customer files", past, best,
+                      note="Package 8: one line per part with profile, material, qty and length or total weight.")
+    print(f"\n  Take-off sheet to fill in: {t}" + (f" (started from past job {best})" if best is not None else ""))
+    print(f"  Then: costing-agent draft-rfq {inq} --takeoff {t}" + (" --as-new" if a.as_new else ""))
 
 
 def _package_of(inq: str, root: Path = Path("data/interim/packages")) -> int | None:
@@ -365,6 +429,30 @@ def _draft_rfq_items(a, folder: Path, inq: str, pkg: int) -> None:
         report = [f"take-off: {Path(a.takeoff).name}, {len(need)} items"]
         if not need:
             raise SystemExit(f"no items read from {a.takeoff}: keep the header row of the take-off sheet")
+    elif a.ai:
+        # the model's first take-off. Trial 22 Dec: RFQs name equipment and spec, not the pipe metres and steel kg our
+        # costing is made of, so the total is NOT a price: the sheet is the estimator's head start
+        from .rfq_ai import read_takeoff, takeoff_need
+        name = {2: "Process Skids", 3: "Fire Skids", 4: "Headers, Hydrants & CuNi Spools", 5: "Complete Packages",
+                10: "Tanks & Vessels", 11: "Other / one-off fabrication"}[pkg]
+        r = read_takeoff(folder, inq, name, scans=a.azure)
+        all_need = takeoff_need(r.items)
+        for n, it in zip(all_need, r.items):
+            n["source"] = ("bought-out, supplier quote or free issue? " if n["bought_out"] else "") + \
+                f"{it['source'][:40]}: \"{it['quote'][:50]}\"" + (f" - {n['note']}" if n["note"] else "")
+        need = [n for n in all_need if not n["bought_out"]]
+        report = [f"AI take-off: {len(all_need)} lines ({len(all_need) - len(need)} bought-out), "
+                  f"AI cost USD {r.usd:.4f}"] + [f"ask / check: {u}" for u in r.unclear]
+        flags = ["AI take-off from the RFQ: fabrication quantities (pipe metres, steel kg) are usually not in an RFQ; "
+                 "this total is incomplete until the take-off sheet is completed and priced with --takeoff"] + r.flags
+        for line in report:
+            print("  " + line)
+        t = write_takeoff(a.out.parent / "takeoff" / f"{inq}_takeoff.xlsx", inq, all_need,
+                          "AI take-off", [], None, note="Lines marked bought-out are listed for a supplier quote.")
+        print(f"  take-off sheet to complete: {t}")
+        if not need:
+            raise SystemExit("only bought-out items found: complete the take-off sheet, then "
+                             f"`costing-agent draft-rfq {inq} --takeoff {t}`")
     else:
         r = read_rfq_folder(folder, inq, azure=a.azure, azure_max_pages=a.azure_max_pages, per_set=False)
         report, flags = r.report, [f for f in r.flags if "frame" not in f]
@@ -442,8 +530,16 @@ def _draft_rfq_lines(a, folder: Path, inq: str, pkg: int) -> None:
         r = read_rfq(folder, inq, name, scans=a.azure)
         for label, role in r.documents:
             print(f"  {role.replace('_', ' ')}: {label}")
+        notes = [None] * len(r.items)
+        if pkg == 1:                                    # one missing box size from similar past boxes, flagged
+            from .enclosure import load_tabs
+            from .rfq_ai import p1_completed
+            tabs = load_tabs(Path("data/interim/packages/pkg1/batch"))
+            done = [p1_completed(i, tabs) for i in r.items]
+            r.items, notes = [d[0] for d in done], [d[1] for d in done]
         found = [(item_text(i, pkg), i["quantity"], f"AI, {i['source']}: \"{i['quote'][:80]}\""
-                  + ("" if i["quantity_stated"] or not i["quantity"] else " - quantity likely, CHECK")) for i in r.items]
+                  + ("" if i["quantity_stated"] or not i["quantity"] else " - quantity likely, CHECK")
+                  + (f" - {n.upper()}" if n else "")) for i, n in zip(r.items, notes)]
         for t in r.flags + [f"ask / check: {u}" for u in r.unclear]:
             print("  ! " + t)
         sheet = write_item_sheet(a.out.parent / "takeoff" / f"{inq}_items.xlsx", inq, pkg, found)
@@ -591,7 +687,7 @@ def main(argv: list[str] | None = None) -> None:
     p8.add_argument("--azure", action="store_true",
                     help="read scanned / outlined drawings with Azure Layout (free tier; cached answers cost nothing)")
     p8.add_argument("--ai", action="store_true",
-                    help="packages 1, 7, 9: read the RFQ with the language model on our Azure Foundry (about USD 0.01; "
+                    help="packages 1, 7, 9: read the RFQ (2-5, 10, 11: first take-off sheet) with the language model on our Azure Foundry (about USD 0.01; "
                          "monthly cap AZURE_FOUNDRY_MONTHLY_CAP_USD, default 25)")
     p8.add_argument("--azure-max-pages", type=int, default=10,
                     help="free-tier pages this run may spend on drawings not read before (default 10)")
@@ -601,7 +697,7 @@ def main(argv: list[str] | None = None) -> None:
                     "8 and 2-5, 10, 11 are read in one step)")
     p8.add_argument("--fx", nargs="*", default=[], help="package 6: today's rates to AED, e.g. EUR=4.05")
     p8.add_argument("--quote-currency", default="AED", help="package 6: currency of our quote (AED, USD)")
-    p8.add_argument("--takeoff", type=Path, help="packages 2-5, 10, 11: the estimator's take-off sheet to price "
+    p8.add_argument("--takeoff", type=Path, help="packages 2-5, 8, 10, 11: the estimator's take-off sheet to price "
                     "(a first one is written to outputs/takeoff/<inquiry>_takeoff.xlsx)")
     p8.add_argument("--customer", help="customer name (default: from the package manifest)")
     p8.add_argument("--manifest", type=Path, default=Path("data/interim/packages/pkg8/manifest"))

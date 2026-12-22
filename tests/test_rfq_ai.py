@@ -127,3 +127,30 @@ def test_enclosure_needs_three_sizes_and_reads_the_checked_ones():
     assert parse_dims(rfq_ai.item_text(full, 1)) == (1750, 800, 2100)
     frame = _item(kind="other", description="frame", length_mm=1200, width_mm=900)
     assert parse_dims(rfq_ai.item_text(frame, 1))[:2] == (1200, 900)
+
+
+def _to(**k):
+    return {"description": "x", "kind": "fitting", "size_in": None, "schedule": None, "rating": None, "material": None,
+            "weight_kg": None, "length_m": None, "quantity": 2, "uom": "nos", "quantity_stated": True, "document": 1,
+            "quote": "x", **k}
+
+
+def test_takeoff_weighs_steel_and_keeps_equipment_apart():
+    need = rfq_ai.takeoff_need([
+        _to(description="SHS 100 x 100 x 5", kind="structural_steel", length_m=10),
+        _to(description="Skid enclosure", kind="structural_steel"),
+        _to(description="Pipe SS316", kind="pipe", size_in=2, schedule="40", length_m=12),
+        _to(description="Chemical injection pump", kind="pump")])
+    assert 140 < need[0]["weight_kg"] < 150                      # 14.7 kg/m x 10 m
+    assert need[1]["qty"] == 0 and need[1]["description"].startswith("[weight needed]")
+    assert (need[2]["qty"], need[2]["uom"]) == (12, "m") and '2"' in need[2]["description"]
+    assert need[3]["bought_out"] and not need[0]["bought_out"]
+
+
+def test_valve_of_another_type_is_no_price_guide():
+    import pandas as pd
+    from costing_agent.item_rates import item_key, price_one
+    rows = [{"job": "1", "description": '6" #900 actuated ball valve', "uom": "pc", "unit_price": 405000.0,
+             "per_kg": None, **item_key('6" #900 actuated ball valve')}] * 3
+    pl = price_one('6" butterfly valve', 4, "nos", pd.DataFrame(rows))
+    assert pl.unit_price is None and any("butterfly" in f for f in pl.flags)

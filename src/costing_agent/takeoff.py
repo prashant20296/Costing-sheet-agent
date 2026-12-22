@@ -60,7 +60,7 @@ def write_takeoff(path: Path, inquiry_id: str, rfq_lines: list[dict], rfq_source
     for n in rfq_lines:
         r += 1
         vals = [r - 4, n.get("description"), None, None, None, n.get("material"), n.get("qty"), n.get("uom"),
-                n.get("weight_kg"), f"RFQ: {rfq_source}"]
+                n.get("weight_kg"), f"RFQ: {n.get('source') or rfq_source}"]
         for c, v in enumerate(vals, 1):
             ws.cell(r, c, v)
     for n in past:

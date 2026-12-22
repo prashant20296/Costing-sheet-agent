@@ -280,6 +280,30 @@ def price_item(item: EncItem, tabs: pd.DataFrame, exclude: str | None = None) ->
     return item
 
 
+def complete_size(dims: list, kind_text: str, tabs: pd.DataFrame, k: int = 5) -> tuple[list, str | None]:
+    """A box with one of L, W, H missing: the missing one = median of the k past boxes of the same type whose two
+    known sizes are closest. Returns (dims, note) - note None when nothing was assumed."""
+    miss = [i for i, d in enumerate(dims) if not d]
+    if len(miss) != 1 or tabs is None or tabs.empty:
+        return dims, None
+    cols = ["L", "W", "H"]
+    known = [i for i in range(3) if i != miss[0]]
+    typ = object_type(kind_text)
+    pool = tabs.dropna(subset=cols)
+    pool = pool[(pool[cols] > 0).all(axis=1)]
+    if typ != "other" and (pool["type"] == typ).sum() >= k:
+        pool = pool[pool["type"] == typ]
+    if pool.empty:
+        return dims, None
+    dist = sum((pool[cols[i]].map(math.log) - math.log(dims[i])).abs() for i in known)
+    near = pool.assign(d=dist).nsmallest(k, "d")
+    val = float(median(near[cols[miss[0]]]))
+    out = list(dims)
+    out[miss[0]] = round(val, -1)
+    return out, (f"{['length', 'width', 'height'][miss[0]]} {out[miss[0]]:g} mm assumed from {len(near)} similar "
+                 f"past boxes: check")
+
+
 def item_from_text(text: str, qty: float | None = None, family: str | None = None) -> EncItem | None:
     dims = parse_dims(text)
     if not dims:

@@ -259,6 +259,11 @@ def price_one(desc: str, qty: float, uom, lib: pd.DataFrame, material=None, weig
     cand = p[(p["kind"] == key["kind"]) & (p["mat"] == key["mat"])] if key["kind"] != "other" else p.iloc[0:0]
     if key["sub"] and len(cand[cand["sub"] == key["sub"]]):
         cand = cand[cand["sub"] == key["sub"]]           # a ball valve is priced from ball valves
+    elif key["kind"] == "valve" and key["sub"]:
+        # no past valve of this type: another type is no guide (RFQ take-off 22 Dec: 6" butterfly and deluge valves
+        # took the 262,500 of two 6" #900 actuated ball valves)
+        cand = cand.iloc[0:0]
+        pl.flags.append(f"no past {key['sub']} valve: supplier quote needed")
     if key["kind"] == "plate" and key["sub"] and not key["size_in"] and len(cand):
         same = cand[(cand["sub"] == key["sub"]) & (cand["uom"] == pl.uom)]
         if len(same):
