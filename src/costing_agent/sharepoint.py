@@ -241,7 +241,7 @@ def plan_pull(g: Graph, drive_id: str, folder: str = "", max_depth: int = 3, max
 
 
 def pull(g: Graph, drive_id: str, folder: str, dest: Path, dry_run: bool = False,
-         plan_csv: Path | None = None, reuse_list: bool = False, **kw) -> dict:
+         plan_csv: Path | None = None, reuse_list: bool = False, include: str | None = None, **kw) -> dict:
     """Mirror the costing-relevant files of a library folder into dest (unchanged files are skipped).
 
     plan_csv: also write the list of files (path, size, modified) - useful after a dry run.
@@ -266,6 +266,10 @@ def pull(g: Graph, drive_id: str, folder: str, dest: Path, dry_run: bool = False
             saved.parent.mkdir(parents=True, exist_ok=True)
             keep = ("id", "name", "size", "lastModifiedDateTime")
             saved.write_text(json.dumps([(rel, {k: it.get(k) for k in keep}) for rel, it in todo]), encoding="utf-8")
+    if include:                        # e.g. an order folder's contract / project documents only
+        import re
+        pat = re.compile(include, re.I)
+        todo = [(rel, it) for rel, it in todo if pat.search(rel)]
     n = {"job_folders": len(jobs), "files": len(todo),
          "mb": round(sum(it.get("size", 0) for _, it in todo) / 2**20, 1), "downloaded": 0, "unchanged": 0}
     if plan_csv:
@@ -320,7 +324,7 @@ def connect(env_file: Path | None = None) -> Graph:
 
 def cli_main(action: str, target: str | None, path: str = "", dest: Path | None = None,
              dry_run: bool = False, digits: int = 5, ids: Path | None = None, plan_csv: Path | None = None,
-             max_mb: float = 50, reuse_list: bool = False) -> None:
+             max_mb: float = 50, reuse_list: bool = False, include: str | None = None) -> None:
     g = connect()
     if action == "pull":
         if not (target and dest):
@@ -329,7 +333,7 @@ def cli_main(action: str, target: str | None, path: str = "", dest: Path | None 
         if ids:
             import re
             only = set(re.findall(r"\d+", Path(ids).read_text(encoding="utf-8")))
-        print(pull(g, target, path, dest, dry_run, plan_csv=plan_csv, reuse_list=reuse_list,
+        print(pull(g, target, path, dest, dry_run, plan_csv=plan_csv, reuse_list=reuse_list, include=include,
                    digits=digits, only=only, max_mb=max_mb))
         return
     if action == "whoami":

@@ -656,6 +656,7 @@ def main(argv: list[str] | None = None) -> None:
     p6.add_argument("--plan-csv", type=Path, help="pull: write the file list here")
     p6.add_argument("--max-mb", type=float, default=50, help="pull: skip files larger than this")
     p6.add_argument("--reuse-list", action="store_true", help="pull: reuse the file list saved by the last run")
+    p6.add_argument("--include", help="pull: only paths matching this regular expression (case ignored)")
     p7 = sub.add_parser("draft", help="draft costing sheet for one inquiry from its customer need lines")
     p7.add_argument("inquiry")
     p7.add_argument("--need", type=Path, default=Path("data/interim/rfq_need_pkg8_need.csv"))
@@ -748,7 +749,8 @@ def main(argv: list[str] | None = None) -> None:
         return
     if a.cmd == "sp":
         from .sharepoint import cli_main
-        cli_main(a.action, a.target, a.path, a.dest, a.dry_run, a.digits, a.ids, a.plan_csv, a.max_mb, a.reuse_list)
+        cli_main(a.action, a.target, a.path, a.dest, a.dry_run, a.digits, a.ids, a.plan_csv, a.max_mb, a.reuse_list,
+                 a.include)
         return
     if a.cmd == "manifest":
         from .manifest import build_manifest, read_inventory, write_manifest
