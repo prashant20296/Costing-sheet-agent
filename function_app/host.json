@@ -1,0 +1,22 @@
+{
+  "version": "2.0",
+  "functionTimeout": "00:30:00",
+  "extensions": {
+    "queues": {
+      "batchSize": 1,
+      "newBatchThreshold": 0,
+      "maxDequeueCount": 3,
+      "visibilityTimeout": "00:05:00"
+    }
+  },
+  "logging": {
+    "applicationInsights": {
+      "samplingSettings": { "isEnabled": true, "maxTelemetryItemsPerSecond": 5 }
+    },
+    "logLevel": { "default": "Warning", "Function.make_draft": "Information" }
+  },
+  "extensionBundle": {
+    "id": "Microsoft.Azure.Functions.ExtensionBundle",
+    "version": "[4.*, 5.0.0)"
+  }
+}

@@ -25,3 +25,4 @@ packages.toml
 # Function build output
 deploy/build/
 deploy/*.zip
+!function_app/host.json
