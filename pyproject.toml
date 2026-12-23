@@ -9,6 +9,7 @@ dependencies = ["openpyxl", "python-docx", "pdfplumber", "pymupdf"]
 sharepoint = ["msal", "requests"]
 ocr = ["rapidocr_onnxruntime"]      # local OCR of scanned drawings (Apache-2.0); used only with --ocr
 azure = ["azure-ai-documentintelligence"]   # Document Intelligence Layout (MIT); used only with --azure-di
+cloud = ["azure-identity", "azure-storage-blob"]   # keyless sign-in + shared spending ledger (cloud_job.py)
 ai = ["requests"]      # language model on our own Azure AI Foundry (foundry.py), monthly cap in code
 
 [tool.setuptools.packages.find]

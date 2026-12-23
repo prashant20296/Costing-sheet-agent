@@ -36,7 +36,9 @@ def settings(env_file: Path | None = None) -> dict[str, str]:
             if m:
                 vals[m.group(1)] = m.group(2).strip("\"'")
     vals.update({k: v for k, v in os.environ.items() if k.startswith("AZURE_FOUNDRY_") and v})
-    missing = [k for k in ("AZURE_FOUNDRY_ENDPOINT", "AZURE_FOUNDRY_KEY", "AZURE_FOUNDRY_DEPLOYMENT") if not vals.get(k)]
+    from .cloud_auth import use_identity
+    need = ("AZURE_FOUNDRY_ENDPOINT", "AZURE_FOUNDRY_DEPLOYMENT") + (() if use_identity() else ("AZURE_FOUNDRY_KEY",))
+    missing = [k for k in need if not vals.get(k)]
     if missing:
         raise SystemExit(f"missing {', '.join(missing)} in .env")
     return vals
@@ -48,6 +50,14 @@ def base_url(endpoint: str) -> str:
     if not m:
         raise SystemExit("AZURE_FOUNDRY_ENDPOINT must be an https://....azure.com address")
     return m.group(0) + "/openai/v1"
+
+
+def _auth_header(cfg: dict) -> dict:
+    """Key from .env, else a token of the managed identity (AZURE_USE_IDENTITY=1)."""
+    if cfg.get("AZURE_FOUNDRY_KEY"):
+        return {"api-key": cfg["AZURE_FOUNDRY_KEY"]}
+    from .cloud_auth import COGNITIVE, bearer
+    return {"Authorization": f"Bearer {bearer(COGNITIVE)}"}
 
 
 def _price(model: str) -> tuple[float, float]:
@@ -97,7 +107,7 @@ def ask(system: str, user: str, schema: dict, what: str, max_output: int = 6000,
         for attempt in range(6):
             try:
                 r = requests.post(base_url(cfg["AZURE_FOUNDRY_ENDPOINT"]) + "/chat/completions", json=body,
-                                  timeout=180, headers={"api-key": cfg["AZURE_FOUNDRY_KEY"]})
+                                  timeout=180, headers=_auth_header(cfg))
             except requests.exceptions.ConnectionError:
                 # the dropped call may still be billed: it stays booked at its worst case, the retry books its own
                 if attempt == 5:

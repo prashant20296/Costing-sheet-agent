@@ -657,6 +657,7 @@ def main(argv: list[str] | None = None) -> None:
     p6.add_argument("--max-mb", type=float, default=50, help="pull: skip files larger than this")
     p6.add_argument("--reuse-list", action="store_true", help="pull: reuse the file list saved by the last run")
     p6.add_argument("--include", help="pull: only paths matching this regular expression (case ignored)")
+    sub.add_parser("ledger", help="this month's Azure spend; with COSTING_LEDGER_ACCOUNT also syncs the cloud ledger")
     pm = sub.add_parser("mail-rfqs", help="find customer RFQ mails for inquiries in a Gmail export (.mbox); saves locally")
     pm.add_argument("mbox", type=Path, help="the .mbox file from Google Takeout (unzipped)")
     pm.add_argument("--inquiries", type=Path, default=Path("outputs/stakeholder/Missing_customer_RFQs_list.csv"),
@@ -713,7 +714,22 @@ def main(argv: list[str] | None = None) -> None:
     p8.add_argument("--out", type=Path, default=Path("outputs/drafts"))
     a = ap.parse_args(argv)
     if a.cmd == "draft-rfq":
-        _draft_rfq(a)
+        from .shared_ledger import shared_ledgers
+        with shared_ledgers():                 # no-op unless COSTING_LEDGER_ACCOUNT is set
+            _draft_rfq(a)
+        return
+    if a.cmd == "ledger":
+        from .azure_di import monthly_cap, spent_this_month
+        from .shared_ledger import LEDGERS, shared_ledgers
+        with shared_ledgers() as shared:
+            for p in LEDGERS:
+                print(f"{p.name}: USD {spent_this_month(p):.2f} this month")
+        import os
+        from .foundry import DEFAULT_CAP_USD as _fcap
+        fcap = float(os.environ.get("AZURE_FOUNDRY_MONTHLY_CAP_USD") or _fcap)
+        print(f"caps: reading (Document Intelligence) USD {monthly_cap():.2f}, language model about USD {fcap:.2f}; "
+              + ("shared with the cloud" if shared else
+              "local only (set COSTING_LEDGER_ACCOUNT to share with the cloud)"))
         return
     if a.cmd == "draft" and a.package == 1:
         _draft_p1(a)

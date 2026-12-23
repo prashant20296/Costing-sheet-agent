@@ -75,11 +75,13 @@ def settings(env_file: Path | None = None) -> tuple[str, str]:
     for k in ("AZURE_DI_ENDPOINT", "AZURE_DI_KEY"):
         if os.environ.get(k):
             vals[k] = os.environ[k]
-    missing = [k for k in ("AZURE_DI_ENDPOINT", "AZURE_DI_KEY") if not vals.get(k)]
+    from .cloud_auth import use_identity
+    need = ("AZURE_DI_ENDPOINT",) if use_identity() else ("AZURE_DI_ENDPOINT", "AZURE_DI_KEY")
+    missing = [k for k in need if not vals.get(k)]
     if missing:
         raise SystemExit(f"missing {', '.join(missing)} in .env: Azure portal > Document Intelligence resource > "
                          "Keys and Endpoint")
-    return vals["AZURE_DI_ENDPOINT"], vals["AZURE_DI_KEY"]
+    return vals["AZURE_DI_ENDPOINT"], (None if use_identity() else vals["AZURE_DI_KEY"])
 
 
 def file_key(path: Path) -> str:
@@ -101,7 +103,11 @@ def analyze(path: Path, high_res: bool = True, cache: Path = CACHE) -> tuple[dic
     from azure.core.credentials import AzureKeyCredential
     from azure.core.exceptions import HttpResponseError
     endpoint, key = settings()
-    client = DocumentIntelligenceClient(endpoint, AzureKeyCredential(key))
+    if key:
+        client = DocumentIntelligenceClient(endpoint, AzureKeyCredential(key))
+    else:                                  # managed identity / az login (AZURE_USE_IDENTITY=1)
+        from .cloud_auth import credential
+        client = DocumentIntelligenceClient(endpoint, credential())
 
     def run(features):
         with open(path, "rb") as fh:

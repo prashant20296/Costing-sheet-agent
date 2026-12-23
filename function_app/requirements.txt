@@ -1,0 +1,11 @@
+azure-functions
+azure-identity
+azure-storage-blob
+azure-ai-documentintelligence
+requests
+pandas
+numpy
+openpyxl
+pymupdf
+pdfplumber
+python-docx

@@ -21,3 +21,7 @@ __pycache__/
 # local settings: tenant/client IDs and local data paths
 .env
 packages.toml
+
+# Function build output
+deploy/build/
+deploy/*.zip
