@@ -11,6 +11,7 @@ ocr = ["rapidocr_onnxruntime"]      # local OCR of scanned drawings (Apache-2.0)
 azure = ["azure-ai-documentintelligence"]   # Document Intelligence Layout (MIT); used only with --azure-di
 cloud = ["azure-identity", "azure-storage-blob"]   # keyless sign-in + shared spending ledger (cloud_job.py)
 ai = ["requests"]      # language model on our own Azure AI Foundry (foundry.py), monthly cap in code
+mail = ["extract-msg"]   # saved Outlook e-mails (.msg) in SharePoint folders: text + attachments (msg_files.py)
 
 [tool.setuptools.packages.find]
 where = ["src"]

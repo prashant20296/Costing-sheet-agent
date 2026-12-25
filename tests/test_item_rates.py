@@ -71,3 +71,29 @@ def test_skid_add_ons_per_kg_for_steel_item_lists():
     d = make_skid_draft("x", [{"description": "Plate 6 mm thick", "qty": 1, "uom": "M2", "weight_kg": 500}], lib, jobs)
     assert d.material == pytest.approx(500 * 3.1) and d.kg == 500
     assert d.costs[0][4] == "per kg" and d.costs[0][2] == pytest.approx(500 * 9.0)
+
+
+def test_skid_draft_client_equipment_stock_allowance_and_options(tmp_path):
+    from costing_agent.draft_xlsx import write_skid_draft
+    from costing_agent.skids import is_equipment, load_offer_extras
+    assert is_equipment("Dosing pump 2 m3/h") and is_equipment("Pressure gauge 0-10 bar")
+    assert not is_equipment("Plate 6 mm thick")
+    lib = _lib()
+    jobs = pd.DataFrame([{"job": j, "pkg": "pkg2", "text": "Plate 6 mm thick", "material": 3000, "final_total": 12000,
+                          "ratio_total": 4.0, "kg": 1000, "weighed_share": 1.0, "addon_per_kg": 9.0,
+                          "k:fabrication_labour": 6.0, "k:margin": 3.0} for j in ("a", "b")])
+    items = pd.DataFrame([
+        {"inquiry_id": j, "total": t, "cause": c}
+        for j in ("1", "2", "3") for t, c in ((1000, "costed in a tab"), (100, "testing / certification"))])
+    items.to_csv(tmp_path / "offer_costing_gap_pkg2_items.csv", index=False)
+    extras = load_offer_extras([2], root=tmp_path)
+    assert extras.iloc[0]["pct_median"] == pytest.approx(0.1) and extras.iloc[0]["jobs"] == 3
+    need = [{"description": "Plate 6 mm thick", "qty": 1, "uom": "M2", "weight_kg": 500},
+            {"description": "Dosing pump 2 m3/h", "qty": 2, "uom": "Nos"}]
+    d = make_skid_draft("x", need, lib, jobs, client_equipment=True, stock_allowance=0.1, extras=extras)
+    assert len(d.lines) == 1 and len(d.excluded) == 1 and d.kg == pytest.approx(550)
+    assert any("client-supplied" in f for f in d.flags)
+    assert d.options and d.options[0][1] == pytest.approx(0.1 * d.final_total, abs=1)
+    write_skid_draft(d, tmp_path / "x.xlsx")
+    plain = make_skid_draft("x", need, lib, jobs)
+    assert len(plain.lines) == 2 and not plain.excluded and not plain.options

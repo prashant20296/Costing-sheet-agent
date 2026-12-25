@@ -21,7 +21,32 @@ import pandas as pd
 from .enclosure import text_similarity
 from .item_rates import PricedLine, kind_of, per_set_weight, price_one
 
-WEIGHED_SHARE = 0.7   # back-test sweep: 0.5 32.6 %, 0.7 32.0 %, 0.85 37.5 %, 0.95 39.0 % (all P2-P5)
+import re
+
+# Equipment the client supplies in most skid jobs (P2 offers 24 Dec: 40 of 53 exclude pumps, instruments and
+# other equipment; our own supplier POs for P2 orders hold one pump line). From an RFQ reading these lines are
+# listed as client-supplied and left out of the total unless the draft is asked to supply them.
+EQUIPMENT_KINDS = {"pump", "instrument"}
+EQUIPMENT_RX = re.compile(r"\bmotor\b|agitator|mixer|compressor|blower|dosing\s*(unit|system)|\bvfd\b|"
+                          r"control\s*panel|\bplc\b|analy[sz]er|flow\s*meter|dampener|calibration\s*(pot|column)|"
+                          r"accumulator|safety\s*valve|relief\s*valve|\bpsv\b|tote\s*tank", re.I)
+# Stock lengths and offcuts: steel bought for won P2 jobs was 1.00-1.26x the estimators' take-off weight
+# (project BOMs of 2235, 1890, 1839, 1852, 2051). A net weight read from drawings gets this allowance.
+STOCK_ALLOWANCE = 0.10
+# Cost split seen in past jobs (PCS of 25 P2 orders: material 48 %, labour 42 %, margin 15 % median): a draft
+# far outside these bands is flagged
+MATERIAL_SHARE = (0.15, 0.75)      # material / draft total
+MARGIN_SHARE = (0.05, 0.40)        # margin / draft total
+# Lines priced in the offer only, with no costing tab (offer-vs-costing analysis 24 Dec): shown as options
+EXTRA_CAUSES = {"testing / certification": "Testing, inspection & third-party certification",
+                "FAT / commissioning assist": "FAT assistance / commissioning",
+                "design / engineering": "Design, structural / blast calculation, design review",
+                "electrical / cabling": "Cable, cable tray & gland installation",
+                "tubing / piping supply": "Tubing / piping supply & hook-up",
+                "transport / packing": "Transport / packing",
+                "painting / coating": "Painting / coating (if not in the fabrication)"}
+
+WEIGHED_SHARE = 0.7  # back-test sweep: 0.5 32.6 %, 0.7 32.0 %, 0.85 37.5 %, 0.95 39.0 % (all P2-P5)
 SCALE_WARN = 3      # material outside 1/3x .. 3x of the similar past jobs -> flag
 MISREAD_TOTAL = 1e9   # no UEM job comes near AED 1 bn: such a total is a misread sheet
 K_JOBS = 3          # back-test of the total/material ratio: item-list wording k=3 21.6 %, package median 30 %, size 30 %
@@ -70,6 +95,38 @@ def load_job_ratios(batch_dirs) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def load_offer_extras(pkgs, root: str | Path = "data/interim", min_jobs: int = 3) -> pd.DataFrame:
+    """Per kind of offer-only line (testing, FAT, design, cabling ...): in how many past offers it was priced
+    without a costing tab, and its value as a share of the rest of that offer (median, quartiles, AED median).
+    From data/interim/offer_costing_gap_pkg<N>_items.csv (scripts/offer_costing_gap.py)."""
+    frames = [pd.read_csv(f) for p in pkgs if (f := Path(root) / f"offer_costing_gap_pkg{p}_items.csv").is_file()]
+    if not frames:
+        return pd.DataFrame(columns=["cause", "jobs", "of_jobs", "pct_median", "pct_p25", "pct_p75", "aed_median"])
+    d = pd.concat(frames)
+    d = d[d["total"] > 0]
+    rows = []
+    n_jobs = d["inquiry_id"].nunique()
+    for cause, label in EXTRA_CAUSES.items():
+        per_job = []
+        for _job, g in d.groupby("inquiry_id"):
+            extra = g.loc[g["cause"] == cause, "total"].sum()
+            rest = g.loc[~g["cause"].isin(list(EXTRA_CAUSES)), "total"].sum()
+            if extra > 0 and rest > 0 and extra / rest < 1:
+                per_job.append((extra / rest, extra))
+        if len(per_job) < min_jobs:
+            continue
+        pct = pd.Series([x for x, _ in per_job])
+        rows.append({"cause": cause, "label": label, "jobs": len(per_job), "of_jobs": n_jobs,
+                     "pct_median": round(float(pct.median()), 4), "pct_p25": round(float(pct.quantile(0.25)), 4),
+                     "pct_p75": round(float(pct.quantile(0.75)), 4),
+                     "aed_median": round(float(median(a for _, a in per_job)), 0)})
+    return pd.DataFrame(rows)
+
+
+def is_equipment(desc, kind: str | None = None) -> bool:
+    return (kind or kind_of(desc)) in EQUIPMENT_KINDS or bool(EQUIPMENT_RX.search(str(desc or "")))
+
+
 @dataclass
 class SkidDraft:
     inquiry_id: str
@@ -79,11 +136,26 @@ class SkidDraft:
     final_total: float
     flags: list = field(default_factory=list)
     kg: float = 0.0
+    excluded: list = field(default_factory=list)    # need lines left out: client-supplied equipment
+    options: list = field(default_factory=list)     # (label, amount, note): priced in past offers only, not in total
+    stock_allowance: float = 0.0
 
 
 def make_skid_draft(inquiry_id: str, need: list[dict], lib: pd.DataFrame, jobs: pd.DataFrame, pkg: str | None = None,
-                    exclude_job: str | None = None) -> SkidDraft:
-    """need: dicts with description, qty, uom, material, weight_kg (steel lines; else None)."""
+                    exclude_job: str | None = None, client_equipment: bool = False, stock_allowance: float = 0.0,
+                    extras: pd.DataFrame | None = None) -> SkidDraft:
+    """need: dicts with description, qty, uom, material, weight_kg (steel lines; else None).
+    client_equipment: list pumps, instruments and other equipment as client-supplied, not priced (RFQ readings;
+    an estimator's take-off holds only what we supply). stock_allowance: added to the steel weights (net weights
+    from drawings; 0 for an estimator's take-off, which already holds stock lengths).
+    extras: load_offer_extras(): offer-only lines shown as options beside the total."""
+    excluded = []
+    if client_equipment:
+        excluded = [n for n in need if is_equipment(n.get("description"))]
+        need = [n for n in need if not is_equipment(n.get("description"))]
+    if stock_allowance:
+        need = [dict(n, weight_kg=round(n["weight_kg"] * (1 + stock_allowance), 3)) if n.get("weight_kg") else n
+                for n in need]
     lines: list[PricedLine] = [price_one(n.get("description"), n.get("qty") or 0, n.get("uom"), lib,
                                          material=n.get("material"), weight_kg=n.get("weight_kg"), exclude=exclude_job)
                                for n in need]
@@ -130,4 +202,28 @@ def make_skid_draft(inquiry_id: str, need: list[dict], lib: pd.DataFrame, jobs: 
     else:
         flags.append("no material total or no past jobs: only the item prices are given")
     total = round(material + sum(c[2] for c in costs), 2)
-    return SkidDraft(inquiry_id, lines, material, costs, total, flags, kg)
+    if total > 0 and costs:
+        mat_share = material / total
+        margin = sum(c[2] for c in costs if c[0] in ("margin", "contingency"))
+        if not MATERIAL_SHARE[0] <= mat_share <= MATERIAL_SHARE[1]:
+            flags.append(f"material is {mat_share:.0%} of the draft total (past jobs mostly "
+                         f"{MATERIAL_SHARE[0]:.0%}-{MATERIAL_SHARE[1]:.0%}): check the item list and the add-on costs")
+        if margin and not MARGIN_SHARE[0] <= margin / total <= MARGIN_SHARE[1]:
+            flags.append(f"margin is {margin / total:.0%} of the draft total (past jobs mostly "
+                         f"{MARGIN_SHARE[0]:.0%}-{MARGIN_SHARE[1]:.0%})")
+    if excluded:
+        flags.append(f"{len(excluded)} equipment line(s) listed as client-supplied and not priced "
+                     "(most skid offers exclude pumps and instruments): confirm with the RFQ")
+    options = []
+    if extras is not None and len(extras) and total > 0:
+        have = {c[0] for c in costs}
+        for e in extras.itertuples():
+            if (e.cause == "painting / coating" and "painting" in have) or \
+                    (e.cause == "transport / packing" and "transport" in have):
+                continue                    # the draft already prices it as an add-on cost
+            options.append((e.label, round(total * e.pct_median, 0),
+                            f"priced in the offer only (no costing tab) in {e.jobs} of {e.of_jobs} past offers; "
+                            f"median {e.pct_median:.1%} of the rest of the offer (middle half "
+                            f"{e.pct_p25:.1%}-{e.pct_p75:.1%}), median AED {e.aed_median:,.0f}. "
+                            "Include only if the RFQ asks for it; rule to be confirmed by the estimator"))
+    return SkidDraft(inquiry_id, lines, material, costs, total, flags, kg, excluded, options, stock_allowance)

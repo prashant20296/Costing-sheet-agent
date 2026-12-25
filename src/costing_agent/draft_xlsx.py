@@ -258,6 +258,36 @@ def write_skid_draft(d, path: str | Path, summary: dict | None = None) -> Path:
     r += 1
     ws.cell(r, 1, "TOTAL PRICE (draft)").font = BOLD
     ws.cell(r, 3, f"=SUM(C{top}:C{r - 1})").font = BOLD
+    total_row = r
+    if getattr(d, "stock_allowance", 0):
+        ws.cell(r + 1, 1, f"Steel weights include {d.stock_allowance:.0%} for stock lengths and offcuts "
+                          "(weights read from drawings are net).")
+        r += 1
+    options = getattr(d, "options", None) or []
+    if options:
+        r += 2
+        ws.cell(r, 1, "OPTIONS - priced in the offer only in past jobs, NOT in the total above").font = BOLD
+        for c, h in enumerate(["Option", "Share of total", "Amount (AED)", "Basis"], 1):
+            cell = ws.cell(r + 1, c, h)
+            cell.font, cell.fill = BOLD, HEAD
+        r += 1
+        for label, amount, note in options:
+            r += 1
+            ws.cell(r, 1, label)
+            ws.cell(r, 2, round(amount / d.final_total, 4) if d.final_total else None)
+            ws.cell(r, 3, f"=C{total_row}*B{r}")
+            ws.cell(r, 4, note)
+    excluded = getattr(d, "excluded", None) or []
+    if excluded:
+        r += 2
+        ws.cell(r, 1, "CLIENT-SUPPLIED EQUIPMENT - listed, not priced (confirm with the RFQ)").font = BOLD
+        for n in excluded:
+            r += 1
+            ws.cell(r, 1, n.get("qty"))
+            ws.cell(r, 2, str(n.get("description") or "")[:150])
+            for c in range(1, 3):
+                ws.cell(r, c).fill = FLAG
+    r = total_row
     for col, w in zip("ABCDEFGHIJKLMN", (24, 50, 11, 10, 8, 12, 8, 6, 9, 11, 13, 12, 50, 45)):
         ws.column_dimensions[col].width = w
     ws.freeze_panes = ws.cell(r0 + 1, 1)

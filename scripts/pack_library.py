@@ -12,7 +12,8 @@ ROOT = Path("data/interim")
 KEEP_DIRS = [p for p in sorted((ROOT / "packages").glob("pkg*")) if p.is_dir()]
 SUBDIRS = ("batch", "manifest")
 KEEP_FILES = ["part_library_*.csv", "rfq_need_*_need.csv", "rfq_need_*_with_drawings_need.csv",
-              "rfq_spec_finish_*.csv", "rfq_drawings_*_drawings.csv"]
+              "rfq_spec_finish_*.csv", "rfq_drawings_*_drawings.csv",
+              "offer_costing_gap_pkg*_items.csv"]          # offer-only extras shown as options (skids.py)
 
 
 def files():

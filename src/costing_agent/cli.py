@@ -408,7 +408,7 @@ def _draft_rfq_items(a, folder: Path, inq: str, pkg: int) -> None:
     from .rfq_bom import need_from_lines, read_bom, to_rows
     from .rfq_draft import read_rfq_folder, skid_need
     from .rfq_text import similar_for
-    from .skids import load_job_ratios, make_skid_draft
+    from .skids import STOCK_ALLOWANCE, load_job_ratios, load_offer_extras, make_skid_draft
     from .takeoff import past_job_lines, write_takeoff
     man = Path(f"data/interim/packages/pkg{pkg}/manifest/manifest_inquiries.csv")
     customer = a.customer
@@ -473,8 +473,13 @@ def _draft_rfq_items(a, folder: Path, inq: str, pkg: int) -> None:
         if not need:
             raise SystemExit("no item list in the RFQ: fill in the take-off sheet, then "
                              f"`costing-agent draft-rfq {inq} --takeoff {t}`")
+    # an item list read from the RFQ (or by the AI) names the client's equipment and gives net steel weights;
+    # an estimator's take-off holds what we supply, in stock lengths
+    from_rfq = not a.takeoff
+    extras = load_offer_extras([pkg]) if pkg in (2, 3, 4, 5) else None
     d = make_skid_draft(inq, need, load_library(dirs), jobs, pkg=f"pkg{pkg}",
-                        exclude_job=inq if a.as_new else None)
+                        exclude_job=inq if a.as_new else None, client_equipment=from_rfq,
+                        stock_allowance=STOCK_ALLOWANCE if from_rfq else 0.0, extras=extras)
     d.flags = flags + d.flags
     path = write_skid_draft(d, a.out / f"{inq}_draft.xlsx",
                             summary={"customer": customer, "files": report, "similar": similar})
@@ -483,6 +488,8 @@ def _draft_rfq_items(a, folder: Path, inq: str, pkg: int) -> None:
           f"draft total AED {d.final_total:,.0f}, {len(d.flags)} points to check")
     for cat, _rate, amount, _src, _basis in d.costs:
         print(f"    {cat.replace('_', ' '):<45} {amount:>14,.0f}")
+    for label, amount, _note in d.options:
+        print(f"    option (not in total): {label:<30} {amount:>10,.0f}")
 
 
 def _draft_rfq_p6(a, folder: Path, inq: str) -> None:

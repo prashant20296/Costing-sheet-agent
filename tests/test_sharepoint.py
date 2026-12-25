@@ -191,6 +191,9 @@ def test_pull_saves_list_and_resume_skips_listing(tmp_path):
     n = pull(g, "D", "Lib", tmp_path, reuse_list=True)
     assert n["unchanged"] == 1 and not any("children" in c[0] for c in s.calls)
     assert not list(tmp_path.rglob("*.part"))
+    s.calls.clear()                      # another job selection: the saved list is not reused
+    pull(g, "D", "Lib", tmp_path, reuse_list=True, only={"12686"})
+    assert any("children" in c[0] for c in s.calls)
 
 
 def test_empty_download_is_an_error(tmp_path):

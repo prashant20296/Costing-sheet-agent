@@ -256,16 +256,23 @@ def pull(g: Graph, drive_id: str, folder: str, dest: Path, dry_run: bool = False
             print(f"  ... {len(jobs)} job folders listed", file=sys.stderr, flush=True)
     import json
     saved = Path(dest) / ".sp_file_list.json"      # the listing, so a resumed run skips re-listing
-    if reuse_list and saved.is_file():
-        todo = [(rel, it) for rel, it in json.loads(saved.read_text(encoding="utf-8"))]
+    # the listing is only reused for the same library folder and job selection (24 Dec: a dry run for one id
+    # list followed by --reuse-list fetched the files of the run before, for other jobs)
+    key = json.dumps([drive_id, folder, {k: sorted(v) if isinstance(v, (set, list, tuple)) else v
+                                         for k, v in sorted(kw.items())}], default=str)
+    stored = json.loads(saved.read_text(encoding="utf-8")) if reuse_list and saved.is_file() else None
+    if isinstance(stored, dict) and stored.get("key") == key:
+        todo = [(rel, it) for rel, it in stored["files"]]
         jobs = sorted({rel.split("/")[1 if folder else 0][:5] for rel, _ in todo})
         print(f"  reusing saved file list: {len(todo)} files", file=sys.stderr, flush=True)
     else:
+        if reuse_list:
+            print("  saved file list is for another folder or job selection: listing again", file=sys.stderr, flush=True)
         todo = plan_pull(g, drive_id, folder, progress=seen, **kw)
-        if not dry_run:
-            saved.parent.mkdir(parents=True, exist_ok=True)
-            keep = ("id", "name", "size", "lastModifiedDateTime")
-            saved.write_text(json.dumps([(rel, {k: it.get(k) for k in keep}) for rel, it in todo]), encoding="utf-8")
+        saved.parent.mkdir(parents=True, exist_ok=True)
+        keep = ("id", "name", "size", "lastModifiedDateTime")
+        saved.write_text(json.dumps({"key": key, "files": [(rel, {k: it.get(k) for k in keep}) for rel, it in todo]}),
+                         encoding="utf-8")
     if include:                        # e.g. an order folder's contract / project documents only
         import re
         pat = re.compile(include, re.I)
