@@ -85,13 +85,23 @@ def reserve(usd: float, cap: float, what: str, ledger: Path = LEDGER) -> None:
         _write(usd, what + " (reserved)", "", ledger)
 
 
+IMAGE_TOKENS_WORST = 6000      # booked per image before sending; a high-detail drawing page is about 1-3k
+
+
 def ask(system: str, user: str, schema: dict, what: str, max_output: int = 6000, cache: Path = CACHE,
-        ledger: Path = LEDGER) -> tuple[dict, dict]:
-    """(answer as a dict following the JSON schema, info: cached, usd, tokens)."""
+        ledger: Path = LEDGER, images: list[bytes] | None = None, effort: str = "low") -> tuple[dict, dict]:
+    """(answer as a dict following the JSON schema, info: cached, usd, tokens).
+    images: PNG pages sent with the text (drawings whose geometry carries no text)."""
     cfg = settings()
     model = cfg["AZURE_FOUNDRY_DEPLOYMENT"]
-    body = {"model": model, "max_completion_tokens": max_output, "reasoning_effort": "low",
-            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+    content: str | list = user
+    if images:
+        import base64
+        content = [{"type": "text", "text": user}] + [
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(b).decode(),
+                                                "detail": "high"}} for b in images]
+    body = {"model": model, "max_completion_tokens": max_output, "reasoning_effort": effort,
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}],
             "response_format": {"type": "json_schema",
                                 "json_schema": {"name": "answer", "strict": True, "schema": schema}}}
     f = cache / (hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest() + ".json")
@@ -99,7 +109,8 @@ def ask(system: str, user: str, schema: dict, what: str, max_output: int = 6000,
         return json.loads(f.read_text(encoding="utf-8"))["answer"], {"cached": True, "usd": 0.0}
     p_in, p_out = _price(model)
     chars = len(system) + len(user) + len(json.dumps(schema))
-    worst = (chars / 2 * p_in + max_output * p_out) / 1e6      # 2 characters a token: more than any real text
+    worst = ((chars / 2 + IMAGE_TOKENS_WORST * len(images or [])) * p_in
+             + max_output * p_out) / 1e6                       # 2 characters a token: more than any real text
     reserve(worst, float(cfg.get("AZURE_FOUNDRY_MONTHLY_CAP_USD") or DEFAULT_CAP_USD), what, ledger)
     import requests
     sent = False
