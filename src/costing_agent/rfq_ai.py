@@ -195,6 +195,115 @@ def read_rfq(folder: Path, inquiry_id: str, package_hint: str, leave_out=None, s
     return r
 
 
+# ----------------------------------------------------------------------------- sizes from drawing images (P1)
+SIZE_SYSTEM = """You look at customer drawings for Unique Engineering & Manufacturing (Dubai), which builds \
+enclosures, cabinets, analyser shelters and sunshades. You get a numbered list of items from the request and \
+images of the drawing pages. For each item whose drawing you can see, read its OVERALL OUTSIDE size in mm from \
+the dimension lines: length_mm = width seen from the front, width_mm = depth, height_mm = total height (with \
+plinth / canopy / legs when the drawing includes them). Use only dimensions printed on the drawing; do not \
+estimate from scale. If a size is not dimensioned, give null. If the drawing shows the item on a title block \
+or tag, copy those words in quote. Leave out items you cannot find on any page. Put doubts in unclear."""
+SIZE_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["sizes", "unclear"],
+               "properties": {
+                   "sizes": {"type": "array", "items": {
+                       "type": "object", "additionalProperties": False,
+                       "required": ["item", "length_mm", "width_mm", "height_mm", "drawing", "quote"],
+                       "properties": {"item": {"type": "integer"},
+                                      "length_mm": {"type": ["number", "null"]},
+                                      "width_mm": {"type": ["number", "null"]},
+                                      "height_mm": {"type": ["number", "null"]},
+                                      "drawing": {"type": "string", "description": "file name and page"},
+                                      "quote": {"type": "string"}}}},
+                   "unclear": {"type": "array", "items": {"type": "string"}}}}
+NOT_A_DRAWING = re.compile(r"\bitp\b|inspection|procedure|data\s*sheet|spec|standard|guideline|manual|"
+                           r"certificate|painting|coating|requirement|schedule|terms|\bpo\b|purchase", re.I)
+DRAWING_HINT = re.compile(r"\bga\b|g\.a|general\s*arr|drawing|\bdwg\b|layout|enclosure|cabinet|shelter|\bfab\b|"
+                          r"sunshade|canopy|detail", re.I)
+
+
+def drawing_pages(folder: Path, max_files: int = 4, max_images: int = 10, dpi: int = 200,
+                  leave_out=None) -> list[tuple[str, bytes]]:
+    """(label 'file p1', PNG) of the customer's drawing pages: PDFs that are drawings (not specs, data sheets,
+    POs), the ones named like a GA first. Our own documents are already left out by rfq_files."""
+    import pymupdf
+    picks = []
+    for p, label in rfq_files(folder, []):
+        if p.suffix.lower() != ".pdf" or NOT_A_DRAWING.search(p.name):
+            continue
+        try:
+            with pymupdf.open(p) as d:
+                if leave_out and leave_out("\n".join(pg.get_text() for pg in d)):
+                    continue
+                n = d.page_count
+                drawn = sum(len(pg.get_drawings()) > 200 or bool(pg.get_images()) for pg in d.pages(0, min(n, 3)))
+        except Exception:  # noqa: BLE001
+            continue
+        if drawn == 0 or n > 30:                       # text documents, long specifications
+            continue
+        picks.append((0 if DRAWING_HINT.search(p.name) else 1, n, p, label))
+    picks.sort(key=lambda x: x[:2])
+    # pages shared out over the drawings, first pages first (12766: Type-4 on page 3 of the only GA file);
+    # 200 dpi: at 150 the dimension figures of an A3 GA were too small to read (13672)
+    picks = picks[:max_files]
+    out, i = [], 0
+    while len(out) < max_images and any(i < n for _, n, _, _ in picks):
+        for _, n, p, label in picks:
+            if i < n and len(out) < max_images:
+                try:
+                    with pymupdf.open(p) as d:
+                        # A0 sheets at 200 dpi run to 700 MB: the long side is kept to 3000 px (the model
+                        # works at about 2048 anyway)
+                        side = max(d[i].rect.width, d[i].rect.height) or 1
+                        out.append((f"{label} p{i + 1}",
+                                    d[i].get_pixmap(dpi=min(dpi, int(3000 * 72 / side))).tobytes("png")))
+                except Exception:  # noqa: BLE001
+                    continue
+        i += 1
+    return out
+
+
+def sizes_from_drawings(folder: Path, inquiry_id: str, items: list[dict], leave_out=None,
+                        max_files: int = 4) -> tuple[list[dict], dict]:
+    """Items (read_rfq items) with missing outside sizes filled from the drawing images, and info
+    {'usd', 'filled', 'pages', 'unclear'}. A size already read from the text is kept; only gaps are filled."""
+    need = [k for k, it in enumerate(items)
+            if it["kind"] in ("enclosure", "shelter", "sunshade", "other")
+            and sum(bool(it[d]) for d in ("length_mm", "width_mm", "height_mm")) < 3]
+    info = {"usd": 0.0, "filled": 0, "pages": 0, "unclear": []}
+    if not need:
+        return items, info
+    pages = drawing_pages(folder, max_files=max_files, leave_out=leave_out)
+    info["pages"] = len(pages)
+    if not pages:
+        return items, info
+    listing = "\n".join(f"{n}. {items[k]['description']} (qty {items[k]['quantity']}; known: "
+                        f"{items[k]['length_mm']} x {items[k]['width_mm']} x {items[k]['height_mm']} mm)"
+                        for n, k in enumerate(need, 1))
+    user = ("Items that need their overall size:\n" + listing + "\n\nDrawing pages, in order: "
+            + "; ".join(lbl for lbl, _ in pages))
+    try:
+        answer, ai = ask(SIZE_SYSTEM, user, SIZE_SCHEMA, f"sizes {inquiry_id}", max_output=20000,
+                         images=[png for _, png in pages], effort="medium")
+    except RuntimeError as e:                     # an incomplete answer: the text sizes stand, the call is booked
+        info["unclear"] = [f"drawing images not read: {e}"]
+        return items, info
+    info["usd"], info["unclear"] = ai["usd"], answer["unclear"]
+    out = [dict(it) for it in items]
+    for s in answer["sizes"]:
+        if not 1 <= s["item"] <= len(need):
+            continue
+        it = out[need[s["item"] - 1]]
+        got = False
+        for d in ("length_mm", "width_mm", "height_mm"):
+            v = s[d]
+            if not it[d] and v and 50 <= v <= 30000:
+                it[d], got = v, True
+        if got:
+            info["filled"] += 1
+            it["size_source"] = f"drawing image: {s['drawing']}"
+    return out, info
+
+
 def pole_text(it: dict) -> str:
     """The item as the P7 price model reads it."""
     name = {"windsock_with_pole": "Windsock with pole", "windsock_only": "Windsock assembly", "pole": "Pole",

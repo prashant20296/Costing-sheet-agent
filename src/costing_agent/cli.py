@@ -538,6 +538,14 @@ def _draft_rfq_lines(a, folder: Path, inq: str, pkg: int) -> None:
         for label, role in r.documents:
             print(f"  {role.replace('_', ' ')}: {label}")
         notes = [None] * len(r.items)
+        if pkg == 1 and r.items:
+            # sizes the text does not give, from the drawing images (26 Dec trial: 12766 Type-4 on page 3 of the GA)
+            from .rfq_ai import sizes_from_drawings
+            r.items, vi = sizes_from_drawings(folder, inq, r.items)
+            r.usd += vi["usd"]
+            if vi["pages"]:
+                print(f"  drawing images: {vi['pages']} page(s) looked at, {vi['filled']} item size(s) read from them")
+            r.unclear += vi["unclear"]
         if pkg == 1:                                    # one missing box size from similar past boxes, flagged
             from .enclosure import load_tabs
             from .rfq_ai import p1_completed
@@ -546,6 +554,7 @@ def _draft_rfq_lines(a, folder: Path, inq: str, pkg: int) -> None:
             r.items, notes = [d[0] for d in done], [d[1] for d in done]
         found = [(item_text(i, pkg), i["quantity"], f"AI, {i['source']}: \"{i['quote'][:80]}\""
                   + ("" if i["quantity_stated"] or not i["quantity"] else " - quantity likely, CHECK")
+                  + (f" - size read from {i['size_source']}, CHECK" if i.get("size_source") else "")
                   + (f" - {n.upper()}" if n else "")) for i, n in zip(r.items, notes)]
         for t in r.flags + [f"ask / check: {u}" for u in r.unclear]:
             print("  ! " + t)

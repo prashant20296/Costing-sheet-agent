@@ -22,10 +22,12 @@ sys.path.insert(0, "src")
 from costing_agent.azure_di import LEDGER as DI_LEDGER, spent_this_month  # noqa: E402
 from costing_agent.enclosure import box_area_m2, item_from_text, load_tabs, make_enclosure_draft, parse_dims  # noqa: E402
 from costing_agent.foundry import LEDGER, SpendingCapReached  # noqa: E402
-from costing_agent.rfq_ai import item_text, p1_item, read_rfq  # noqa: E402
+from costing_agent.rfq_ai import item_text, p1_item, read_rfq, sizes_from_drawings  # noqa: E402
 
 warnings.filterwarnings("ignore")
 A, N = (int(sys.argv[1]), int(sys.argv[2])) if len(sys.argv) > 2 else (0, 20)
+VISION = len(sys.argv) > 3 and sys.argv[3] == "vision"   # missing box sizes read from the drawing images
+TAG = f"{A}-{N}" + ("_vision" if VISION else "")
 B = Path("data/interim/packages/pkg1/batch")
 PRICED = {"enclosure", "shelter", "sunshade", "other"}
 inq = pd.read_csv("data/interim/packages/pkg1/manifest/manifest_inquiries.csv", dtype=str).set_index("inquiry_id")
@@ -62,6 +64,14 @@ for j in order[A:N]:
     except Exception as e:
         out.append({**row, "status": f"error: {str(e)[:100]}"})
         continue
+    if VISION and r.documents:
+        try:
+            r.items, vi = sizes_from_drawings(Path(inq.loc[j, "local_path"]), j, r.items, leave_out=shows_our_price)
+        except SpendingCapReached as e:
+            print(e)
+            break
+        r.usd += vi["usd"]
+        row.update(vision_pages=vi["pages"], vision_filled=vi["filled"])
     row.update(docs=len(r.documents), chars=r.chars, docs_with_our_price=len(dropped), usd=round(r.usd, 5),
                flags="; ".join(r.flags)[:300], unclear="; ".join(r.unclear)[:300],
                roles=" | ".join(f"{a[-45:]}={b}" for a, b in r.documents))
@@ -112,9 +122,9 @@ for j in order[A:N]:
                 "qty_missing": sum(i["quantity"] is None for i in r.items if i["kind"] in PRICED),
                 "draft": d.final_total, "gap_pct": round(100 * (d.final_total / total - 1), 1)})
 T = pd.DataFrame(out)
-T.to_csv(f"data/interim/trial_rfq_ai_p1_{A}-{N}.csv", index=False)
-pd.DataFrame(items_out).to_csv(f"data/interim/trial_rfq_ai_p1_{A}-{N}_items.csv", index=False)
-pd.DataFrame(units).to_csv(f"data/interim/trial_rfq_ai_p1_{A}-{N}_units.csv", index=False)
+T.to_csv(f"data/interim/trial_rfq_ai_p1_{TAG}.csv", index=False)
+pd.DataFrame(items_out).to_csv(f"data/interim/trial_rfq_ai_p1_{TAG}_items.csv", index=False)
+pd.DataFrame(units).to_csv(f"data/interim/trial_rfq_ai_p1_{TAG}_units.csv", index=False)
 print(T["status"].value_counts().to_string())
 D = T[T["status"] == "drafted"]
 for name, g in (("all drafted", D), ("every size and quantity found", D[(D["unsized"] == 0) & (D["qty_missing"] == 0)])):
