@@ -196,22 +196,41 @@ def read_rfq(folder: Path, inquiry_id: str, package_hint: str, leave_out=None, s
 
 
 # ----------------------------------------------------------------------------- sizes from drawing images (P1)
+# items filed under package 1 that are another package's work: the enclosure model would price them as a box
+# (26 Dec unseen P1 trial: tank + frame 13914, deluge valve skids 12765, metering skid 13972 drafted ~90 % low).
+# Flagged, not left out: small skids and HPU frames are priced well as P1 boxes (12081 +22 %, 13668 -12 %)
+OTHER_PACKAGE = [("2", re.compile(r"\bskid|metering|dosing|injection\s*package|\bhpu\b(?!\s*panel)", re.I)),
+                 ("3", re.compile(r"deluge|fire\s*water|foam", re.I)),
+                 ("10", re.compile(r"\btank\b|vessel|\bdrum\b", re.I)),
+                 ("11", re.compile(r"spreader|lifting\s*(beam|frame)|header|spool|pipe\s*rack", re.I))]
+
+
+def other_package(it: dict) -> str | None:
+    """The package an item read under P1 really belongs to (skid, tank, deluge ...), else None. Cabinets and
+    panels for such equipment stay P1 ('fire extinguisher cabinet', 'HPU panel', 'tank level gauge box')."""
+    t = str(it.get("description") or "")
+    if re.search(r"cabinet|enclosure|\bpanel\b|\bbox\b|shelter|kiosk|canopy|sunshade", t, re.I):
+        return None
+    return next((pkg for pkg, rx in OTHER_PACKAGE if rx.search(t)), None)
 SIZE_SYSTEM = """You look at customer drawings for Unique Engineering & Manufacturing (Dubai), which builds \
 enclosures, cabinets, analyser shelters and sunshades. You get a numbered list of items from the request and \
 images of the drawing pages. For each item whose drawing you can see, read its OVERALL OUTSIDE size in mm from \
 the dimension lines: length_mm = width seen from the front, width_mm = depth, height_mm = total height (with \
 plinth / canopy / legs when the drawing includes them). Use only dimensions printed on the drawing; do not \
 estimate from scale. If a size is not dimensioned, give null. If the drawing shows the item on a title block \
-or tag, copy those words in quote. Leave out items you cannot find on any page. Put doubts in unclear."""
+or tag, copy those words in quote. quantity: the number of units the drawing asks for ('QTY: 5 NOS', '2 OFF', \
+'TYPE-1 (5 Nos)'), else null - never the count of parts inside one unit. Leave out items you cannot find on any \
+page. Put doubts in unclear."""
 SIZE_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["sizes", "unclear"],
                "properties": {
                    "sizes": {"type": "array", "items": {
                        "type": "object", "additionalProperties": False,
-                       "required": ["item", "length_mm", "width_mm", "height_mm", "drawing", "quote"],
+                       "required": ["item", "length_mm", "width_mm", "height_mm", "quantity", "drawing", "quote"],
                        "properties": {"item": {"type": "integer"},
                                       "length_mm": {"type": ["number", "null"]},
                                       "width_mm": {"type": ["number", "null"]},
                                       "height_mm": {"type": ["number", "null"]},
+                                      "quantity": {"type": ["number", "null"]},
                                       "drawing": {"type": "string", "description": "file name and page"},
                                       "quote": {"type": "string"}}}},
                    "unclear": {"type": "array", "items": {"type": "string"}}}}
@@ -268,7 +287,7 @@ def sizes_from_drawings(folder: Path, inquiry_id: str, items: list[dict], leave_
     {'usd', 'filled', 'pages', 'unclear'}. A size already read from the text is kept; only gaps are filled."""
     need = [k for k, it in enumerate(items)
             if it["kind"] in ("enclosure", "shelter", "sunshade", "other")
-            and sum(bool(it[d]) for d in ("length_mm", "width_mm", "height_mm")) < 3]
+            and (sum(bool(it[d]) for d in ("length_mm", "width_mm", "height_mm")) < 3 or not it["quantity"])]
     info = {"usd": 0.0, "filled": 0, "pages": 0, "unclear": []}
     if not need:
         return items, info
@@ -301,6 +320,11 @@ def sizes_from_drawings(folder: Path, inquiry_id: str, items: list[dict], leave_
         if got:
             info["filled"] += 1
             it["size_source"] = f"drawing image: {s['drawing']}"
+        q = s.get("quantity")
+        if not it["quantity"] and q and 1 <= q <= 5000 and q == int(q):
+            it["quantity"], it["quantity_stated"] = q, True
+            it["qty_source"] = f"drawing image: {s['drawing']}"
+            info["qty_filled"] = info.get("qty_filled", 0) + 1
     return out, info
 
 

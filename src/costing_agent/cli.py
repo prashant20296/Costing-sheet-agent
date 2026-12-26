@@ -538,6 +538,12 @@ def _draft_rfq_lines(a, folder: Path, inq: str, pkg: int) -> None:
         for label, role in r.documents:
             print(f"  {role.replace('_', ' ')}: {label}")
         notes = [None] * len(r.items)
+        if pkg == 1:
+            from .rfq_ai import other_package
+            for i in r.items:
+                if other_package(i):
+                    r.flags.append(f"may be package {other_package(i)} work, priced here as an enclosure - "
+                                   f"check: {i['description'][:70]}")
         if pkg == 1 and r.items:
             # sizes the text does not give, from the drawing images (26 Dec trial: 12766 Type-4 on page 3 of the GA)
             from .rfq_ai import sizes_from_drawings

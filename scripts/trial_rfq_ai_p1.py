@@ -22,7 +22,7 @@ sys.path.insert(0, "src")
 from costing_agent.azure_di import LEDGER as DI_LEDGER, spent_this_month  # noqa: E402
 from costing_agent.enclosure import box_area_m2, item_from_text, load_tabs, make_enclosure_draft, parse_dims  # noqa: E402
 from costing_agent.foundry import LEDGER, SpendingCapReached  # noqa: E402
-from costing_agent.rfq_ai import item_text, p1_item, read_rfq, sizes_from_drawings  # noqa: E402
+from costing_agent.rfq_ai import item_text, other_package, p1_item, read_rfq, sizes_from_drawings  # noqa: E402
 
 warnings.filterwarnings("ignore")
 A, N = (int(sys.argv[1]), int(sys.argv[2])) if len(sys.argv) > 2 else (0, 20)
@@ -75,10 +75,12 @@ for j in order[A:N]:
     row.update(docs=len(r.documents), chars=r.chars, docs_with_our_price=len(dropped), usd=round(r.usd, 5),
                flags="; ".join(r.flags)[:300], unclear="; ".join(r.unclear)[:300],
                roles=" | ".join(f"{a[-45:]}={b}" for a, b in r.documents))
-    items, unsized = [], []
+    items, unsized, others = [], [], []
     for i in r.items:
         if i["kind"] not in PRICED:
             continue
+        if other_package(i):                   # a skid, tank, spreader bar ... filed under P1: flagged, still priced
+            others.append(f"P{other_package(i)}: {i['description'][:60]}")
         it = p1_item(i, tabs[tabs["job"] != j])          # never the job's own sizes
         (items if it else unsized).append(it or i)
         items_out.append({"inquiry_id": j, "text": item_text(i, 1), "kind": i["kind"], "qty": i["quantity"],
@@ -90,8 +92,10 @@ for j in order[A:N]:
     if not r.documents:
         out.append({**row, "status": "no documents"})
         continue
+    row["other_package"] = "; ".join(others)[:200]
     if not items:
-        out.append({**row, "status": "items without size" if unsized else "no items", "unsized": len(unsized)})
+        out.append({**row, "status": "items without size" if unsized else "no items",
+                    "unsized": len(unsized)})
         continue
     d = make_enclosure_draft(j, items, tabs, exclude_job=j)
     k = 0
@@ -127,7 +131,10 @@ pd.DataFrame(items_out).to_csv(f"data/interim/trial_rfq_ai_p1_{TAG}_items.csv", 
 pd.DataFrame(units).to_csv(f"data/interim/trial_rfq_ai_p1_{TAG}_units.csv", index=False)
 print(T["status"].value_counts().to_string())
 D = T[T["status"] == "drafted"]
-for name, g in (("all drafted", D), ("every size and quantity found", D[(D["unsized"] == 0) & (D["qty_missing"] == 0)])):
+groups = [("all drafted", D), ("every size and quantity found", D[(D["unsized"] == 0) & (D["qty_missing"] == 0)])]
+if "other_package" in D:
+    groups.append(("no skid / tank / other-package item", D[D["other_package"].fillna("") == ""]))
+for name, g in groups:
     if len(g):
         print(f"{name}: {len(g)} jobs | model median |gap| {g['gap_pct'].abs().median():.0f} %, within 20 %: "
               f"{(g['gap_pct'].abs() <= 20).sum()} | rules {g['rules_gap_pct'].abs().median():.0f} % "

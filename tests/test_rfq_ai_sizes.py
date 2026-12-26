@@ -29,3 +29,18 @@ def test_no_call_when_every_item_is_sized(monkeypatch, tmp_path):
     monkeypatch.setattr(rfq_ai, "ask", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no call expected")))
     items = [_item("Box", 1, 2, 3)]
     assert rfq_ai.sizes_from_drawings(tmp_path, "1", items)[1]["filled"] == 0
+
+
+def test_quantity_from_drawing_and_other_package(monkeypatch, tmp_path):
+    monkeypatch.setattr(rfq_ai, "drawing_pages", lambda *a, **k: [("GA.pdf p1", b"png")])
+    monkeypatch.setattr(rfq_ai, "ask", lambda *a, **k: ({"sizes": [
+        {"item": 1, "length_mm": None, "width_mm": None, "height_mm": None, "quantity": 50, "drawing": "GA.pdf p1",
+         "quote": "QTY 50 NOS"}], "unclear": []}, {"usd": 0.0}))
+    it = _item("Fire extinguisher cabinet", 500, 300, 700)
+    it["quantity"] = None
+    out, info = rfq_ai.sizes_from_drawings(tmp_path, "1", [it])
+    assert out[0]["quantity"] == 50 and "drawing image" in out[0]["qty_source"]
+    assert rfq_ai.other_package({"description": "E64299 DELUGE SKID-10''"}) == "2"
+    assert rfq_ai.other_package({"description": "Storage Tank SS316L"}) == "10"
+    assert rfq_ai.other_package({"description": "Fire extinguisher cabinet"}) is None
+    assert rfq_ai.other_package({"description": "HPU panel enclosure"}) is None
