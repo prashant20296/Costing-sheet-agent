@@ -19,6 +19,9 @@ import pandas as pd
 
 from .rfq_bom import is_uem_file, mark_template_sheets, need_from_lines, read_bom, to_rows
 
+NOT_A_BOM = re.compile(r"\bitp\b|inspection|procedure|p\s*&\s*id|\bpid\b|data\s*sheet|\bds\b|spec|"
+                       r"schedule|datasheet|manual|certificate|guideline|standard|request|painting|coating|"
+                       r"procedure|philosophy|requirement", re.I)
 SETS_IN_NAME = re.compile(r"(?:frame|support|structure|stand)s?\s+(\d{1,4})\s*(?:sets?|nos?\.?)\b", re.I)
 OUR_FOLDERS = re.compile(r"(^|[\\/])(proposal|r\d{1,2}|costing|offer|quotation|uem[ _-]+\d{4,5})([\\/]|$)", re.I)
 
@@ -100,6 +103,21 @@ def read_rfq_folder(folder: Path, inquiry_id: str, sets: list[str] | None = None
                 if pages:
                     di, lines = read_drawing_di_pages(p, rel, pages)
                     res.azure_pages += di.di_pages
+                if not lines:
+                    # CAD export with its BOM table drawn as lines (skid fabrication drawings): pages as images
+                    from .azure_di import outlined_pages
+                    # inspection plans, procedures, P&IDs and data sheets hold no parts list worth a page
+                    pages = [] if NOT_A_BOM.search(p.name) else outlined_pages(p)
+                    if pages and not _within_budget(p, pages, res, azure_max_pages, render=True):
+                        res.report.append(f"{rel}: drawn (outlined) pages not read, over the {azure_max_pages}-page "
+                                          "limit of this run")
+                        pages = []
+                    if pages:
+                        di, lines = read_drawing_di_pages(p, rel, pages, render=True)
+                        res.azure_pages += di.di_pages
+                        if lines:
+                            res.report.append(f"{rel}: parts list drawn as lines, read from {len(pages)} page "
+                                              "image(s) by Azure")
             elif lines and azure and info.text_pages and _qty_share(lines) < 0.5:
                 # the text layer found the list but lost its quantity column (13369: thickness read, qty blank,
                 # draft AED 0); Azure reads the table as drawn
@@ -127,8 +145,13 @@ def read_rfq_folder(folder: Path, inquiry_id: str, sets: list[str] | None = None
                 r["sets"], r["block"] = n, f"{Path(rel).stem} ({how})"
             drawing += rows
     rows = excel or drawing                       # an Excel BOM is the customer's own list: it wins
-    if excel and drawing:
+    if excel and len(excel) < 5 and len(drawing) >= 10:
+        # a one-line RFQ sheet ('Tank fabrication - 2 Nos', 13957) is not the list: the drawings' parts lists are
+        rows = drawing
+        res.flags.append(f"Excel file has only {len(excel)} line(s): drawing parts lists used ({len(drawing)} lines)")
+    elif excel and drawing:
         res.flags.append("Excel BOM used; drawing parts lists only for cross-checking")
+    excel = excel if rows is excel else []
     if not rows:
         res.flags.append("no parts list found in the RFQ: estimator to take off quantities")
         return res
@@ -194,11 +217,13 @@ def _sets_for(rel: str, folder: str, wanted: list[tuple[str, float]]) -> tuple[f
     return 1.0, "1 frame assumed"
 
 
-def _within_budget(p: Path, pages: list | None, res: RfqRead, limit: int) -> bool:
+def _within_budget(p: Path, pages: list | None, res: RfqRead, limit: int, render: bool = False) -> bool:
     """Would reading this file (whole: pages None; else those pages) stay within the run's page limit?
     Whole documents cost at most 2 pages on the free tier; cached answers cost nothing."""
     import pymupdf
-    from .azure_di import CACHE, file_key
+    from .azure_di import CACHE, file_key, render_key
+    if render:
+        return res.azure_pages + sum(1 for n in pages if not (CACHE / f"{render_key(p, n)}.json").is_file()) <= limit
     h = file_key(p)
     if pages is None:
         if (CACHE / f"{h}.json").is_file():

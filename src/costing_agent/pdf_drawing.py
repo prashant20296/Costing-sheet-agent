@@ -196,17 +196,58 @@ def tables_from_words(words: list[dict]) -> list[list[tuple]]:
     return tables
 
 
+_DRAWN_HEAD = {"item": r"^item|^s\.?\s*no|^sr", "desc": r"desc", "size": r"^size|section|profile",
+               "mat": r"mat|moc|grade", "length": r"leng|^l$", "qty": r"^qty|quant|^nos", "weight": r"weight|wt|kg"}
+
+
+def _cell_num(v) -> float | None:
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return float(v)
+    m = re.search(r"-?\d+(?:\.\d+)?", str(v or "").replace(",", ""))
+    return float(m.group()) if m else None
+
+
+def drawn_bom_lines(rows: list[tuple], file_label: str, sheet: str) -> list[NeedLine]:
+    """A fabrication drawing's BOM table read from a page image: ITEM | DESCRIPTION | SIZE | MATERIAL | LENGTH |
+    QTY | WEIGHT (total of the row). One line per row; the weight is the drawing's own, so no section table."""
+    out, cols = [], None
+    for i, r in enumerate(rows):
+        cells = [str(c or "").strip().lower().replace(" ", "") for c in r]
+        if cols is None:
+            if any(re.search(_DRAWN_HEAD["desc"], c) for c in cells) and \
+                    any(re.search(_DRAWN_HEAD["qty"], c) for c in cells):
+                cols = {k: next((j for j, c in enumerate(cells) if re.search(rx, c)), None)
+                        for k, rx in _DRAWN_HEAD.items()}
+            continue
+        get = lambda k: r[cols[k]] if cols.get(k) is not None and cols[k] < len(r) else None  # noqa: E731
+        desc, qty = get("desc"), _cell_num(get("qty"))
+        if not desc or qty is None or not qty > 0 or str(desc).strip().upper().startswith(("ITEM", "BILL OF")):
+            continue
+        size = str(get("size") or "").strip()
+        size = re.sub(r"\s*\d+(?:\.\d+)?\s*kg\s*/\s*m\s*$", "", size, flags=re.I)   # 'UPN 200 25.3 Kg/m'
+        w = _cell_num(get("weight"))
+        mat = get("mat")
+        out.append(NeedLine(file=file_label, sheet=sheet, row=i, item=str(get("item") or "") or None,
+                            description=f"{str(desc).strip()} {size}".strip(), profile=size or None,
+                            material=str(mat).replace(" ", "") if mat and str(mat).strip() not in ("-", "") else None,
+                            qty=qty, unit="nos", length_mm=_cell_num(get("length")),
+                            total_weight_kg=w if w and w > 0 else None,
+                            sources="drawn BOM table (page image)"))
+    return out
+
+
 def read_drawing_di_pages(path: Path, file_label: str | None = None,
-                          pages: list[int] | None = None) -> tuple[DrawingInfo, list[NeedLine]]:
+                          pages: list[int] | None = None, render: bool = False) -> tuple[DrawingInfo, list[NeedLine]]:
     """Text PDFs with Azure Document Intelligence, page by page: only the pages that hint at a parts list
-    (azure_di.parts_list_pages) unless pages are given. Their tables go through rfq_bom.read_rows."""
-    from .azure_di import analyze_page, page_text, parts_list_pages, table_rows
+    (azure_di.parts_list_pages) unless pages are given. Their tables go through rfq_bom.read_rows.
+    render=True: each page goes as a 300-dpi image (outlined CAD text, azure_di.outlined_pages)."""
+    from .azure_di import analyze_page, analyze_page_render, page_text, parts_list_pages, table_rows
     label = file_label or Path(path).name
     info, lines = DrawingInfo(file=label), []
     pages = pages if pages is not None else parts_list_pages(Path(path))
     grades, finishes = {}, {}
     for pg in pages:
-        data, cached = analyze_page(Path(path), pg)
+        data, cached = (analyze_page_render if render else analyze_page)(Path(path), pg)
         info.di_pages += 0 if cached else 1
         text = page_text(data)
         info.ocr_text.append(text)
@@ -216,7 +257,8 @@ def read_drawing_di_pages(path: Path, file_label: str | None = None,
         for m in FINISH.finditer(text):
             finishes[m.group(0).lower()] = finishes.get(m.group(0).lower(), 0) + 1
         for t_i, (_, rows) in enumerate(table_rows(data), 1):
-            got = read_rows(rows, label, f"p{pg} di-table{t_i}")
+            got = (drawn_bom_lines(rows, label, f"p{pg} di-table{t_i}") if render else []) or \
+                read_rows(rows, label, f"p{pg} di-table{t_i}")
             if got:
                 info.tables += 1
                 lines += got

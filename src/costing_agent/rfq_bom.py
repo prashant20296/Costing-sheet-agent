@@ -455,8 +455,13 @@ def need_from_lines(L):
     # an item is the same item only within the same block (support type): the angle of type A/B-1 is not B-2's
     # piping MTO: 'Elbow 90' comes in many sizes; the size sits in its own column (profile) or the piping words
     size = L["size_text"].fillna(L["profile"].where(L["size_text"].isna() & L["piping"].notna()).fillna(""))
-    L["key"] = (L["part_no"].fillna(L["description"].fillna("") + " | " + size + " | " + L["piping"].fillna(""))
-                + " @ " + L["block"].fillna(""))
+    # two members of one section and different lengths on one drawing are two items (skid frame BOM: 'MAIN FRAME
+    # UPN 200' 3400 and 1951 long); copies of the same row (same length) still fold into one
+    dims = L[["length_mm", "width_mm", "thickness_mm"]].apply(
+        lambda r: "x".join("" if v != v or v is None else f"{v:g}" for v in r), axis=1) if len(L) else ""
+    # (a part number stays the key on its own: the same part on two sheets is one item)
+    L["key"] = (L["part_no"].fillna(L["description"].fillna("") + " | " + size + " | " + L["piping"].fillna("")
+                                    + " | " + dims) + " @ " + L["block"].fillna(""))
     L["filled"] = L[NEED_VALS].notna().sum(axis=1)
     L["total_qty"] = L["sources"].fillna("").str.contains("qty:total col")   # an order total beats per-system lines
     L = L.sort_values(["inquiry_id", "key", "total_qty", "filled"], ascending=[True, True, False, False])

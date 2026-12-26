@@ -124,6 +124,51 @@ def analyze(path: Path, high_res: bool = True, cache: Path = CACHE) -> tuple[dic
     return data, False
 
 
+RENDER_DPI = 300
+# a CAD export whose tables and dimensions are drawn as lines: the text layer is the title block only
+OUTLINED_MAX_WORDS = 320
+OUTLINED_MIN_PATHS = 400
+
+
+def outlined_pages(path: Path, max_pages: int = 60) -> list[int]:
+    """Pages (1-based) with little text but many drawn paths: the bill of material on such a page (skid
+    fabrication drawings, 26 Dec: 110314-SFD sheets) is outlined text, invisible to the text layer. Rendered
+    at RENDER_DPI they read clean with Layout; at 110-200 dpi a vision model found them too faint."""
+    import pymupdf
+    out = []
+    with pymupdf.open(path) as doc:
+        for i, pg in enumerate(doc.pages(0, min(max_pages, doc.page_count))):
+            if len(pg.get_text("words")) <= OUTLINED_MAX_WORDS and len(pg.get_drawings()) >= OUTLINED_MIN_PATHS:
+                out.append(i + 1)
+    return out
+
+
+def render_key(path: Path, page: int, dpi: int = RENDER_DPI) -> str:
+    return f"{file_key(path)}_p{page}_r{dpi}"
+
+
+def analyze_page_render(path: Path, page: int, dpi: int = RENDER_DPI, high_res: bool = True,
+                        cache: Path = CACHE) -> tuple[dict, bool]:
+    """One PDF page rendered as an image at dpi, read with Layout (1 page booked); cached by file, page, dpi."""
+    import tempfile
+    import pymupdf
+    cache.mkdir(parents=True, exist_ok=True)
+    out = cache / f"{render_key(path, page, dpi)}.json"
+    if out.is_file():
+        return json.loads(out.read_text(encoding="utf-8")), True
+    tmp = Path(tempfile.mkdtemp(prefix="costing_di_")) / f"page{page}.png"
+    with pymupdf.open(path) as doc:
+        doc[page - 1].get_pixmap(dpi=dpi).save(str(tmp))
+    same = cache / f"{file_key(tmp)}.json"             # the same image read before on its own (trial runs)
+    if same.is_file():
+        data = json.loads(same.read_text(encoding="utf-8"))
+        out.write_text(json.dumps(data), encoding="utf-8")
+        return data, True
+    data, _ = analyze(tmp, high_res, cache=tmp.parent)
+    out.write_text(json.dumps(data), encoding="utf-8")
+    return data, False
+
+
 LIST_HEADING = re.compile(r"bill\s*of\s*material|parts?\s*list|material\s*list|cutting\s*list|\bb\.?o\.?m\b|"
                           r"part\s*(no|number)|item\s*no", re.I)
 QTY_WORD = re.compile(r"\bqty\b|quantity", re.I)
