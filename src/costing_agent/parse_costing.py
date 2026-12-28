@@ -23,7 +23,7 @@ HEADER_ROLES = [
     ("unit_weight", r"unit\s*weight"),
     ("total_area", r"total\s*m2"),
     ("unit_area", r"unit\s*m2"),
-    ("amount", r"total\s*price|^total$|total\s*amount"),
+    ("amount", r"t[r]?otal\s*price|^total$|total\s*amount"),     # 'Trotal Price' (11790 skid tabs)
     ("unit_price", r"unit\s*price"),
     ("total_qty", r"total\s*qty|^t\.\s*qty"),
     ("qty", r"^qty\.?$"),
@@ -676,7 +676,30 @@ def parse_sheet(sheet: str, rows: list[Row]) -> Scenario:
         sc.warnings.append(f"{c.coord}: error value {c.value}")
     if not sc.lines and not sc.boq:
         sc.layout = "other"
+    if not sc.totals.get("final_total"):
+        gt = _grand_total_by_label(rows)
+        if gt:
+            # the estimator's price for this tab, though its columns were not read ('U.P | T.P', 'Price AED'):
+            # 13734 Sheet1 102,220 and 13958 R0 91,923 = the offers (estimator, 26 Dec)
+            coord, value = gt
+            sc.totals["final_total"] = value
+            sc.warnings.append(f"{coord}: final total taken from its 'Grand total' label only; build-up not read")
+            if sc.layout == "other":
+                sc.layout = "total_only"
     return sc
+
+
+def _grand_total_by_label(rows: list[Row]) -> tuple[str, float] | None:
+    """The last 'Grand total' row of a tab and the first number to the right of its label."""
+    found = None
+    for row in rows:
+        for c in row.values():
+            if c.is_text and re.search(r"\bgrand\s*total\b", c.text, re.I):
+                nums = [x for col, x in sorted(row.items()) if col > c.col and x.is_num and x.value and x.value > 0]
+                if nums:
+                    found = (nums[0].coord, float(nums[0].value))
+                break
+    return found
 
 
 def inquiry_id_from_name(name: str) -> str | None:

@@ -93,7 +93,23 @@ def test_skid_draft_client_equipment_stock_allowance_and_options(tmp_path):
     d = make_skid_draft("x", need, lib, jobs, client_equipment=True, stock_allowance=0.1, extras=extras)
     assert len(d.lines) == 1 and len(d.excluded) == 1 and d.kg == pytest.approx(550)
     assert any("client-supplied" in f for f in d.flags)
-    assert d.options and d.options[0][1] == pytest.approx(0.1 * d.final_total, abs=1)
+    # testing: the estimator's rates (26 Dec) per unit, the certification from a vendor quote
+    assert [o[1] for o in d.options] == [9500.0, None]
+    d3 = make_skid_draft("x", need, lib, jobs, client_equipment=True, extras=extras, units=3)
+    assert d3.options[0][1] == 28500.0
     write_skid_draft(d, tmp_path / "x.xlsx")
     plain = make_skid_draft("x", need, lib, jobs)
     assert len(plain.lines) == 2 and not plain.excluded and not plain.options
+
+
+def test_options_without_estimator_rate_keep_past_offer_share(tmp_path):
+    from costing_agent.skids import load_offer_extras
+    items = pd.DataFrame([{"inquiry_id": j, "total": t, "cause": c} for j in ("1", "2", "3")
+                          for t, c in ((1000, "costed in a tab"), (100, "tubing / piping supply"))])
+    items.to_csv(tmp_path / "offer_costing_gap_pkg2_items.csv", index=False)
+    jobs = pd.DataFrame([{"job": j, "pkg": "pkg2", "text": "Plate 6 mm thick", "material": 3000, "final_total": 12000,
+                          "ratio_total": 4.0, "kg": 1000, "weighed_share": 1.0, "addon_per_kg": 9.0,
+                          "k:fabrication_labour": 9.0} for j in ("a", "b")])
+    d = make_skid_draft("x", [{"description": "Plate 6 mm thick", "qty": 1, "uom": "M2", "weight_kg": 500}], _lib(),
+                        jobs, extras=load_offer_extras([2], root=tmp_path))
+    assert d.options[0][3] == pytest.approx(0.1) and d.options[0][1] == pytest.approx(0.1 * d.final_total, abs=1)

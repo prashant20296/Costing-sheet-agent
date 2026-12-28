@@ -271,11 +271,15 @@ def write_skid_draft(d, path: str | Path, summary: dict | None = None) -> Path:
             cell = ws.cell(r + 1, c, h)
             cell.font, cell.fill = BOLD, HEAD
         r += 1
-        for label, amount, note in options:
+        for label, amount, note, *share in options:
             r += 1
             ws.cell(r, 1, label)
-            ws.cell(r, 2, round(amount / d.final_total, 4) if d.final_total else None)
-            ws.cell(r, 3, f"=C{total_row}*B{r}")
+            share = share[0] if share else (amount / d.final_total if amount and d.final_total else None)
+            if share is not None:                       # a share of the draft total (past offers)
+                ws.cell(r, 2, round(share, 4))
+                ws.cell(r, 3, f"=C{total_row}*B{r}")
+            else:                                       # the estimator's rate x units, or a vendor quote
+                ws.cell(r, 3, amount if amount is not None else "vendor quote")
             ws.cell(r, 4, note)
     excluded = getattr(d, "excluded", None) or []
     if excluded:

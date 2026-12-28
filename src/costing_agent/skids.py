@@ -46,6 +46,19 @@ EXTRA_CAUSES = {"testing / certification": "Testing, inspection & third-party ce
                 "transport / packing": "Transport / packing",
                 "painting / coating": "Painting / coating (if not in the fabrication)"}
 
+# The estimator's reference rates for those extras (26 Dec): no fixed %, per unit / skid / lot by scope.
+# cause -> (label, AED per unit or None, range text). None = priced from a vendor quote, not a rate.
+ESTIMATOR_RATES = {
+    "testing / certification": [
+        ("Load testing (per unit or lot)", 9500.0, "AED 7,500 - 12,500 per unit or lot"),
+        ("Third-party / DNV certification", None, "vendor quote (or estimate) + 30 % markup; get an updated quote")],
+    "FAT / commissioning assist": [("FAT assistance (per skid)", 1500.0,
+                                    "AED 1,200 - 1,800 per skid, by manpower, team and scope")],
+    "design / engineering": [("Structural / blast calculation (per unit)", 8500.0, "AED 8,500 per unit (11735)")],
+    "electrical / cabling": [("Cable & cable tray installation (per skid)", 1800.0,
+                              "AED 1,800 per skid when materials are free-issued")],
+}
+
 WEIGHED_SHARE = 0.7  # back-test sweep: 0.5 32.6 %, 0.7 32.0 %, 0.85 37.5 %, 0.95 39.0 % (all P2-P5)
 SCALE_WARN = 3      # material outside 1/3x .. 3x of the similar past jobs -> flag
 MISREAD_TOTAL = 1e9   # no UEM job comes near AED 1 bn: such a total is a misread sheet
@@ -76,6 +89,13 @@ def load_job_ratios(batch_dirs) -> pd.DataFrame:
             kg = sum(x for x in kg_lines if x)
             weighed = sum(a for a, x in zip(b.loc[~svc, "amount"], kg_lines) if x and a > 0)
             boq_services = b.loc[svc, "amount"].clip(lower=0).sum()
+            if boq <= 0 and b["amount"].fillna(0).le(0).all():
+                # a weight list priced as one line in the build-up ('Material | kg | 3.30', 11790 skid tabs, the
+                # tab that equals the offer per the estimator): material from that line, every item weighed
+                mat_c = c[(c["category"].astype(str) == "material") & (c["amount"] > 0)]["amount"].sum()
+                w = pd.to_numeric(b.loc[~svc, "total_weight_kg"], errors="coerce").clip(lower=0).sum()
+                if mat_c > 0 and w > 0:
+                    boq, kg, weighed = float(mat_c), float(w), float(mat_c)
             if boq <= 0 or not 1.05 <= r.final_total / boq <= 8:      # BOQ is not the material, or misread
                 continue
             c = c[c["amount"] > 0].assign(category=c["category"].astype(object).fillna("other"))
@@ -137,13 +157,13 @@ class SkidDraft:
     flags: list = field(default_factory=list)
     kg: float = 0.0
     excluded: list = field(default_factory=list)    # need lines left out: client-supplied equipment
-    options: list = field(default_factory=list)     # (label, amount, note): priced in past offers only, not in total
+    options: list = field(default_factory=list)     # (label, amount | None, note, share of total | None): not in total
     stock_allowance: float = 0.0
 
 
 def make_skid_draft(inquiry_id: str, need: list[dict], lib: pd.DataFrame, jobs: pd.DataFrame, pkg: str | None = None,
                     exclude_job: str | None = None, client_equipment: bool = False, stock_allowance: float = 0.0,
-                    extras: pd.DataFrame | None = None) -> SkidDraft:
+                    extras: pd.DataFrame | None = None, units: float = 1.0) -> SkidDraft:
     """need: dicts with description, qty, uom, material, weight_kg (steel lines; else None).
     client_equipment: list pumps, instruments and other equipment as client-supplied, not priced (RFQ readings;
     an estimator's take-off holds only what we supply). stock_allowance: added to the steel weights (net weights
@@ -221,9 +241,16 @@ def make_skid_draft(inquiry_id: str, need: list[dict], lib: pd.DataFrame, jobs: 
             if (e.cause == "painting / coating" and "painting" in have) or \
                     (e.cause == "transport / packing" and "transport" in have):
                 continue                    # the draft already prices it as an add-on cost
+            seen = (f"priced in the offer only (no costing tab) in {e.jobs} of {e.of_jobs} past offers, median AED "
+                    f"{e.aed_median:,.0f}")
+            if e.cause in ESTIMATOR_RATES:            # the estimator's rate per unit, x the number of units
+                for label, rate, rng in ESTIMATOR_RATES[e.cause]:
+                    options.append((label, round(rate * units, 0) if rate else None,
+                                    f"estimator's rate: {rng}" + (f"; x {units:g} unit(s)" if rate else "")
+                                    + f". {seen}. Include only if the RFQ asks for it", None))
+                continue
             options.append((e.label, round(total * e.pct_median, 0),
-                            f"priced in the offer only (no costing tab) in {e.jobs} of {e.of_jobs} past offers; "
-                            f"median {e.pct_median:.1%} of the rest of the offer (middle half "
-                            f"{e.pct_p25:.1%}-{e.pct_p75:.1%}), median AED {e.aed_median:,.0f}. "
-                            "Include only if the RFQ asks for it; rule to be confirmed by the estimator"))
+                            f"{seen}; median {e.pct_median:.1%} of the rest of the offer (middle half "
+                            f"{e.pct_p25:.1%}-{e.pct_p75:.1%}). Include only if the RFQ asks for it; no estimator rate",
+                            e.pct_median))
     return SkidDraft(inquiry_id, lines, material, costs, total, flags, kg, excluded, options, stock_allowance)

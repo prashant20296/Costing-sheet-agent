@@ -56,7 +56,8 @@ def _summary_row(inq: dict, parsed, offer, rec) -> dict:
     unmapped = sum(1 for s in costed for l in s.lines if l.category is None)
     # a build-up tab (estimator's side working) or a priced customer BOQ (often an offer annex) is the
     # headline only when no standard layout was read
-    standard = [s for s in costed if s.layout not in ("buildup", "priced_boq")]
+    # a total read from its 'Grand total' label only (no build-up) is the same: often a summary of the other tabs
+    standard = [s for s in costed if s.layout not in ("buildup", "priced_boq", "total_only")]
     pool = standard if any(s.final_total for s in standard) else costed
     best = next((s for s in pool if rec and rec.best_scenario and rec.best_scenario.startswith(s.sheet)), None)
     best = best or next((s for s in pool if s.final_total), None)
@@ -488,8 +489,8 @@ def _draft_rfq_items(a, folder: Path, inq: str, pkg: int) -> None:
           f"draft total AED {d.final_total:,.0f}, {len(d.flags)} points to check")
     for cat, _rate, amount, _src, _basis in d.costs:
         print(f"    {cat.replace('_', ' '):<45} {amount:>14,.0f}")
-    for label, amount, _note in d.options:
-        print(f"    option (not in total): {label:<30} {amount:>10,.0f}")
+    for label, amount, *_ in d.options:
+        print(f"    option (not in total): {label:<45} " + (f"{amount:>10,.0f}" if amount else "vendor quote"))
 
 
 def _draft_rfq_p6(a, folder: Path, inq: str) -> None:

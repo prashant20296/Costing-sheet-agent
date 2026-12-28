@@ -33,7 +33,9 @@ def tab_need(bdir: Path, job: str, sheet: str) -> list[dict] | None:
     if f is None:
         return None
     b = pd.read_csv(f)
-    b = b[(b["sheet"] == sheet) & (b["amount"] > 0)]
+    b = b[b["sheet"] == sheet]
+    # a weight list priced in the build-up (11790 skid tabs): its weighed lines are the item list
+    b = b[b["total_weight_kg"].fillna(0) > 0] if b["amount"].fillna(0).le(0).all() else b[b["amount"] > 0]
     if b.empty or b["description"].isna().mean() > 0.5:   # descriptions not read (13845): nothing to price from
         return None
     need = []
@@ -77,7 +79,7 @@ for pkg, g in list(J.groupby("pkg")) + [("all", J)]:
 # ---- whole job: every costed tab drafted, x its offer quantity, against the offer lines those tabs price -------
 # (offer-vs-costing analysis 24 Dec: a tab prices one unit or all units of an offer line; offers add lines with no
 # tab - testing, FAT, design, cabling - which the draft gives as options)
-from costing_agent.skids import load_offer_extras  # noqa: E402
+from costing_agent.skids import ESTIMATOR_RATES, load_offer_extras  # noqa: E402
 
 rows = []
 for p in TEST:
@@ -107,7 +109,10 @@ for p in TEST:
         offer = float(g["total"].sum())
         asked = set(g["cause"]) & set(extras["cause"]) if len(extras) else set()
         # extras computed without this job would be fairer; their medians move little with one job left out
-        opt = sum(draft * e.pct_median for e in extras.itertuples() if e.cause in asked)
+        # extras the offer had: the estimator's rate per unit (26 Dec) x units, else the past-offer share
+        units = float(m["qty"].fillna(1).clip(lower=1).sum())
+        opt = sum(sum(r for _, r, _ in ESTIMATOR_RATES[e.cause] if r) * units if e.cause in ESTIMATOR_RATES
+                  else draft * e.pct_median for e in extras.itertuples() if e.cause in asked)
         rows.append({"inquiry_id": job, "pkg": f"pkg{p}", "tabs": len(m), "draft_costed": round(draft),
                      "offer_costed": round(costed), "vs_costed_pct": round(100 * (draft / costed - 1), 1),
                      "offer_total": round(offer), "extras_asked": "; ".join(sorted(asked)),
