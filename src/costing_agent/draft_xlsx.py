@@ -324,6 +324,12 @@ def _item_summary(wb, inquiry_id, summary: dict, total_ref: str, material_ref: s
         for line in summary["similar"]:
             r += 1
             sm.cell(r, 1, line)
+    if summary.get("budget"):
+        r += 2
+        sm.cell(r, 1, "Budget check (a second opinion on the total, not a price)").font = BOLD
+        for line in summary["budget"]:
+            r += 1
+            sm.cell(r, 1, line.strip())
     r += 2
     sm.cell(r, 1, f"Points to check ({len(flags)}, grouped; full list on the Flags sheet)").font = BOLD
     for kind, n, example in flag_groups(flags):

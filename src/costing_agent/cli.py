@@ -11,6 +11,7 @@ from .offer_reader import convert_xls, read_offer
 from .parse_costing import parse_workbook
 from .reconcile import reconcile
 from .report import write_outputs
+from .skid_profile import KINDS as SKID_KINDS
 
 
 def _real(p: Path) -> bool:
@@ -400,6 +401,28 @@ def _package_of(inq: str, root: Path = Path("data/interim/packages")) -> int | N
     return None
 
 
+def _skid_budget(a, folder: Path, inq: str, pkg: int, takeoff_kg: float | None = None) -> list[str]:
+    """Package 2: budget check = skid weight x AED/kg of past skids of the same kind (back-test 27 %, a check only).
+    Weight: --skid-weight, else a weight the RFQ states (--ai), else the weighed lines of the estimator's take-off.
+    Kind: --skid-kind, else read from the RFQ (--ai)."""
+    if pkg != 2:
+        return []
+    from .skid_profile import budget_by_weight, budget_lines, main_skid, read_profile
+    kind, weight, src = a.skid_kind, a.skid_weight, "given with --skid-weight"
+    if a.ai and (kind is None or weight is None):
+        p = read_profile(folder, inq, scans=a.azure)
+        m = main_skid(p)
+        if m is not None:
+            kind = kind or m["kind"]
+            stated = sum((s.get("weight_kg") or 0) * (s.get("quantity") or 1) for s in p.skids)
+            if weight is None and stated:
+                weight, src = stated, "stated in the RFQ - may include equipment, check"
+    if weight is None and takeoff_kg:
+        weight, src = takeoff_kg, "weighed lines of the take-off"
+    b = budget_by_weight(weight, kind, exclude=inq if a.as_new else None)
+    return budget_lines(b, weight, src) + ([f"  skid kind: {kind.replace('_', ' ')}"] if kind else [])
+
+
 def _draft_rfq_items(a, folder: Path, inq: str, pkg: int) -> None:
     """Packages 2-5, 10, 11 in one step: item list -> priced draft, with the past jobs whose RFQ reads alike.
     Item list = the estimator's take-off (--takeoff), else what the RFQ itself lists (often partial)."""
@@ -423,6 +446,9 @@ def _draft_rfq_items(a, folder: Path, inq: str, pkg: int) -> None:
     print("  past jobs whose RFQ reads most alike:")
     for line in similar or ["none found (no readable customer words)"]:
         print("    " + line)
+    budget = [] if a.takeoff else _skid_budget(a, folder, inq, pkg)     # with a take-off: from its weights below
+    for line in budget:
+        print("  " + line)
     flags = []
     if a.takeoff:
         rows = to_rows(read_bom(Path(a.takeoff), Path(a.takeoff).name))
@@ -482,8 +508,12 @@ def _draft_rfq_items(a, folder: Path, inq: str, pkg: int) -> None:
                         exclude_job=inq if a.as_new else None, client_equipment=from_rfq,
                         stock_allowance=STOCK_ALLOWANCE if from_rfq else 0.0, extras=extras)
     d.flags = flags + d.flags
+    if a.takeoff:
+        budget = _skid_budget(a, folder, inq, pkg, takeoff_kg=d.kg)
+        for line in budget:
+            print("  " + line)
     path = write_skid_draft(d, a.out / f"{inq}_draft.xlsx",
-                            summary={"customer": customer, "files": report, "similar": similar})
+                            summary={"customer": customer, "files": report, "similar": similar, "budget": budget})
     priced = sum(pl.unit_price is not None for pl in d.lines)
     print(f"\n{path}\n  {len(d.lines)} lines ({priced} priced), material AED {d.material:,.0f}, "
           f"draft total AED {d.final_total:,.0f}, {len(d.flags)} points to check")
@@ -730,6 +760,10 @@ def main(argv: list[str] | None = None) -> None:
     p8.add_argument("--quote-currency", default="AED", help="package 6: currency of our quote (AED, USD)")
     p8.add_argument("--takeoff", type=Path, help="packages 2-5, 8, 10, 11: the estimator's take-off sheet to price "
                     "(a first one is written to outputs/takeoff/<inquiry>_takeoff.xlsx)")
+    p8.add_argument("--skid-weight", type=float, help="package 2: fabricated skid weight in kg (all skids) for the "
+                    "budget check by weight")
+    p8.add_argument("--skid-kind", choices=SKID_KINDS, help="package 2: skid kind for the budget check (default: read "
+                    "from the RFQ with --ai)")
     p8.add_argument("--customer", help="customer name (default: from the package manifest)")
     p8.add_argument("--manifest", type=Path, default=Path("data/interim/packages/pkg8/manifest"))
     p8.add_argument("--batch", type=Path, default=Path("data/interim/packages/pkg8/batch"))
