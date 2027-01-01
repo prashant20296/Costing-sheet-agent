@@ -14,7 +14,9 @@ from costing_agent.generator import _one, material_by_job, load_history, load_jo
 from costing_agent.rules import job_dates, set_price_date, to_job_date  # noqa: E402
 
 BATCH = Path(sys.argv[1] if len(sys.argv) > 1 else "data/interim/packages/pkg8/batch")
-NEED = Path(sys.argv[2] if len(sys.argv) > 2 else "data/interim/rfq_need_pkg8_need.csv")
+_DRW_NEED = Path("data/interim/rfq_need_pkg8_with_drawings_need.csv")      # Excel BOMs + drawing parts lists
+NEED = Path(sys.argv[2] if len(sys.argv) > 2 else
+            _DRW_NEED if _DRW_NEED.is_file() else "data/interim/rfq_need_pkg8_need.csv")
 LIB = Path(sys.argv[3] if len(sys.argv) > 3 else "data/interim/part_library_pkg8.csv")
 
 need = pd.read_csv(NEED, dtype={"part_no": str, "inquiry_id": str})

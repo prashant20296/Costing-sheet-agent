@@ -125,6 +125,15 @@ for p, f in ((1, "trial_rfq_ai_p1_20-120_vision.csv"), (1, "trial_rfq_ai_p1_20-1
         d = t.loc[t["status"] == "drafted", "gap_pct"].dropna().abs()
         rows[p].update(rfq_ai_drafted=f"{len(d)} of {len(t)} unseen", rfq_ai_gap_pct=round(d.median(), 1),
                        rfq_ai_within_20=int((d <= 20).sum()))
+# AI take-off from the RFQ folder (packages 2-5, 11), unseen jobs; yardstick = the job's own costing total
+tk = IN / "trial_takeoff_ai_20-80.csv"
+if tk.is_file():
+    t = pd.read_csv(tk, dtype={"inquiry_id": str})
+    for pk, g in t.groupby("pkg"):
+        d = g.loc[g["status"] == "drafted", "gap_pct"].dropna().abs()
+        rows[int(pk[3:])].update(rfq_ai_drafted=f"{len(d)} of {len(g)} unseen (take-off)",
+                                 rfq_ai_gap_pct=round(d.median(), 1) if len(d) else None,
+                                 rfq_ai_within_20=int((d <= 20).sum()))
 q6 = IN / "backtest_p6_quotes.csv"
 if q6.is_file() and j6.is_file():
     q = pd.read_csv(q6, dtype={"inquiry_id": str})
