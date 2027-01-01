@@ -11,7 +11,7 @@ import pandas as pd
 from costing_agent.curation import load_curation, no_offer_yardstick
 from costing_agent.draft_xlsx import write_draft
 from costing_agent.generator import _one, material_by_job, load_history, load_job_profiles, make_draft
-from costing_agent.rules import to_job_date  # noqa: E402
+from costing_agent.rules import job_dates, set_price_date, to_job_date  # noqa: E402
 
 BATCH = Path(sys.argv[1] if len(sys.argv) > 1 else "data/interim/packages/pkg8/batch")
 NEED = Path(sys.argv[2] if len(sys.argv) > 2 else "data/interim/rfq_need_pkg8_need.csv")
@@ -45,7 +45,9 @@ parts, jobs = [], []
 for inq, g in need.groupby("inquiry_id"):
     if inq not in summary.index or summary.loc[inq, "status"] != "ok":
         continue
+    set_price_date(job_dates().get(inq))     # every past price brought to this job's date (rules.py)
     hist = load_history(BATCH, exclude={inq})
+    profiles = load_job_profiles(BATCH)      # their AED/kg at this job's date too
     d = make_draft(inq, g, library, hist, exclude_job=inq, profiles=profiles,
                    customer=str(summary.loc[inq, "customer"]),
                    rfq_texts=list(drawings.loc[drawings["inquiry_id"] == inq, "finishes"].dropna())

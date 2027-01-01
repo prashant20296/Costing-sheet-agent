@@ -86,14 +86,76 @@ def months_between(a, b) -> float:
     return (b - a).days / 30.4375
 
 
-def escalation(job: str, to=None, rate: float | None = None) -> float:
-    """Factor that brings a price of inquiry `job` to the date `to` (default today); 1.0 if its date is unknown."""
+_PRICE_DATE = None
+STEEL_INDEX = Path("data/interim/steel_index.csv")
+_STEEL: list | None = None
+
+
+def price_date():
+    """The date drafts are priced at: today, unless a back-test set the date of the job under test."""
     from datetime import date
+    return _PRICE_DATE or date.today()
+
+
+def set_price_date(d=None) -> None:
+    """Price drafts at date `d` (None = today again).  Back-tests set the tested job's date before loading the
+    library, so every past price is brought to that date and no conversion afterwards is needed."""
+    global _PRICE_DATE
+    _PRICE_DATE = d
+
+
+def escalation(job: str, to=None, rate: float | None = None) -> float:
+    """Factor that brings a price of inquiry `job` to the date `to` (default the price date, normally today);
+    1.0 if its date is unknown."""
     d = job_dates().get(str(job))
     if d is None:
         return 1.0
     r = escalation_rate() if rate is None else rate
-    return (1 + r) ** max(months_between(d, to or date.today()), 0.0)
+    # a price newer than the target date is brought back (a back-test priced at an older job's date)
+    return (1 + r) ** months_between(d, to or price_date())
+
+
+def steel_on() -> bool:
+    import os
+    v = os.environ.get("COSTING_STEEL_INDEX")
+    if v not in (None, ""):
+        return v not in ("0", "false", "no")
+    return bool(load_rules().get("prices", {}).get("steel_index", False))
+
+
+def steel_index(d) -> float | None:
+    """Carbon-steel AED/kg at date d from our supplier POs (data/interim/steel_index.csv, scripts/build_steel_index.py):
+    straight line between the half-year points; before the first / after the last point the flat monthly rate."""
+    global _STEEL
+    if _STEEL is None:
+        import csv
+        from datetime import date
+        _STEEL = []
+        if STEEL_INDEX.is_file():
+            with open(STEEL_INDEX, encoding="utf-8", newline="") as fh:
+                _STEEL = sorted((date.fromisoformat(r["date"]), float(r["aed_kg"])) for r in csv.DictReader(fh))
+    if not _STEEL:
+        return None
+    r = escalation_rate()
+    (d0, v0), (d1, v1) = _STEEL[0], _STEEL[-1]
+    if d <= d0:
+        return v0 / (1 + r) ** months_between(d, d0)
+    if d >= d1:
+        return v1 * (1 + r) ** months_between(d1, d)
+    for (a, va), (b, vb) in zip(_STEEL, _STEEL[1:]):
+        if a <= d <= b:
+            return va + (vb - va) * (d - a).days / max((b - a).days, 1)
+    return None
+
+
+def steel_escalation(job: str, to=None) -> float:
+    """Factor for the carbon-steel material of inquiry `job`: the steel index at the price date over the index at
+    the job's date (when [prices] steel_index is on), else the flat escalation."""
+    d = job_dates().get(str(job))
+    if d is None or not steel_on():
+        return escalation(job, to)
+    a, b = steel_index(d), steel_index(to or price_date())
+    return b / a if a and b else escalation(job, to)
 
 
 def to_job_date(d, job: str):

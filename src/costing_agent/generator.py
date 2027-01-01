@@ -16,7 +16,7 @@ from statistics import median
 
 import pandas as pd
 
-from .rules import escalation
+from .rules import escalation, steel_escalation
 from .rules import blank_from_net, fmt_size, load_rules, parse_size
 from .steel_tables import standard_kg_per_m
 
@@ -117,6 +117,9 @@ def load_history(batch_dir: Path, exclude: set[str] | None = None) -> History:
         r = r[r["value"] > 0]
         money = r["basis"] != "pct"                        # money rates -> today's money (rules.py)
         r.loc[money, "value"] = r.loc[money, "value"] * r.loc[money, "job"].map(escalation)
+        steel = money & (r["category"] == "material")      # package 8 material is mostly carbon steel
+        r.loc[steel, "value"] = (r.loc[steel, "value"] / r.loc[steel, "job"].map(escalation)
+                                 * r.loc[steel, "job"].map(steel_escalation))
         for (cat, basis), g in r.groupby(["category", "basis"]):
             rate = _rate(g["value"], g["job"])
             if rate:
@@ -128,7 +131,8 @@ def load_history(batch_dir: Path, exclude: set[str] | None = None) -> History:
         b = b[(b["total_weight_kg"] > 0) & (b["amount"] > 0)]
         b = b.assign(rkg=b["amount"] / b["total_weight_kg"], fam=b["material"].map(material_family))
         b = b[(b["rkg"] > 0.5) & (b["rkg"] < 100)]          # whole-assembly prices per 'kg' are not rates
-        b = b.assign(rkg=b["rkg"] * b["job"].map(escalation))
+        esc = b["job"].map(escalation).where(b["fam"] != "steel", b["job"].map(steel_escalation))
+        b = b.assign(rkg=b["rkg"] * esc)
         for fam, g in b.groupby("fam"):
             rate = _rate(g["rkg"], g["job"])
             if rate:
@@ -446,8 +450,9 @@ def load_job_profiles(batch_dir: Path) -> dict[str, JobProfile]:
         cl = cl[cl["sheet"] == r.best_tab]
         if cl.empty:
             continue
+        esc = escalation(r.inquiry_id)                       # money per kg -> the price date's money (rules.py)
         per_kg = (cl[~cl["category"].isin(["material", "margin", "contingency"])]
-                  .groupby("category")["amount"].sum() / r.weight_kg).round(4).to_dict()
+                  .groupby("category")["amount"].sum() / r.weight_kg * esc).round(4).to_dict()
         cost = cl[~cl["category"].isin(["margin"])]["amount"].sum()
         direct = cl[~cl["category"].isin(["margin", "contingency"])]["amount"].sum()
         marg = cl[cl["category"] == "margin"]["amount"].sum()
@@ -459,7 +464,7 @@ def load_job_profiles(batch_dir: Path) -> dict[str, JobProfile]:
         out[r.inquiry_id] = JobProfile(
             r.inquiry_id, str(r.customer or ""), r.weight_kg, per_kg,
             round(100 * marg / cost, 2) if cost > 0 and marg > 0 else None,
-            round(100 * cont / direct, 2) if direct > 0 and cont > 0 else None, round(fpk, 3), parts)
+            round(100 * cont / direct, 2) if direct > 0 and cont > 0 else None, round(fpk * esc, 3), parts)
     return out
 
 

@@ -15,7 +15,7 @@ import pandas as pd
 sys.path.insert(0, "src")
 from costing_agent.enclosure import item_from_text, load_tabs, make_enclosure_draft  # noqa: E402
 from costing_agent.generator import material_hint  # noqa: E402
-from costing_agent.rules import to_job_date  # noqa: E402
+from costing_agent.rules import job_dates, set_price_date, to_job_date  # noqa: E402
 
 BATCH = Path(sys.argv[1] if len(sys.argv) > 1 else "data/interim/packages/pkg1/batch")
 MAN = Path(sys.argv[2] if len(sys.argv) > 2 else "data/interim/packages/pkg1/manifest/manifest_inquiries.csv")
@@ -44,7 +44,8 @@ for f in sorted(BATCH.glob("*/*.json")):
     if not its:
         jobs_out.append({"inquiry_id": inq, "offer_total": offer_total, "items": len(priced), "sized": 0})
         continue
-    d = make_enclosure_draft(inq, its, tabs, exclude_job=inq)
+    set_price_date(job_dates().get(inq))     # every past price brought to this job's date (rules.py)
+    d = make_enclosure_draft(inq, its, load_tabs(BATCH), exclude_job=inq)
     to_job_date(d, inq)                      # today's money -> money of the offer's date
     for it, ln in zip(d.items, rows):
         rate = ln.get("rate") or ln["total"] / ln["qty"]

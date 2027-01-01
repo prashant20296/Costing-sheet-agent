@@ -14,6 +14,12 @@ IN = Path("data/interim")
 lay = pd.read_csv(IN / "packages" / "layout_report.csv", dtype={"package": int}).set_index("package")
 rows = {p: {"package": p, "name": str(lay.loc[p, "name"]).strip(), "inquiries": int(lay.loc[p, "folders"]),
             "readable_costing": int(lay.loc[p, "readable"])} for p in lay.index}
+prev = IN / "accuracy_by_package.csv"           # a single-package batch rewrites layout_report: keep the others
+if prev.is_file():
+    for r in pd.read_csv(prev).itertuples():
+        if int(r.package) not in rows:
+            rows[int(r.package)] = {"package": int(r.package), "name": r.name, "inquiries": int(r.inquiries),
+                                    "readable_costing": int(r.readable_costing)}
 for p in rows:
     rows[p]["readable_pct"] = round(100 * rows[p]["readable_costing"] / rows[p]["inquiries"])
     rows[p].update(generator="none yet", jobs_tested=0, median_gap_job_pct=None, within_20_job=None,
@@ -112,8 +118,9 @@ for f, gap in ((IN / "backtest_skids_rfq_jobs.csv", "vs_costing_pct"), (IN / "ba
                                 rfq_only_gap_pct=round(d.median(), 1) if len(d) else None,
                                 rfq_only_within_20=int((d <= 20).sum()))
 # the language-model RFQ reader (rfq_ai), judged only on the jobs its prompt was NOT tuned on
-for p, f in ((1, "trial_rfq_ai_p1_20-120.csv"), (7, "trial_rfq_ai_p7_20-46.csv")):
-    if (IN / f).is_file():
+for p, f in ((1, "trial_rfq_ai_p1_20-120_vision.csv"), (1, "trial_rfq_ai_p1_20-120.csv"),
+             (7, "trial_rfq_ai_p7_20-46.csv")):
+    if (IN / f).is_file() and "rfq_ai_drafted" not in rows[p]:     # the first file found: the latest trial
         t = pd.read_csv(IN / f, dtype={"inquiry_id": str})
         d = t.loc[t["status"] == "drafted", "gap_pct"].dropna().abs()
         rows[p].update(rfq_ai_drafted=f"{len(d)} of {len(t)} unseen", rfq_ai_gap_pct=round(d.median(), 1),
@@ -131,7 +138,27 @@ if q6.is_file() and j6.is_file():
 T = pd.DataFrame(rows.values()).sort_values("inquiries", ascending=False)
 T["updated"] = date.today().isoformat()
 T.to_csv(IN / "accuracy_by_package.csv", index=False)
+# short weekly view: the two inputs side by side, and a dated history to follow the trend
+S = pd.DataFrame({
+    "package": T["package"], "name": T["name"].str[:28],
+    "items known: jobs": T["jobs_tested"], "items known: median gap %": T["median_gap_job_pct"],
+    "items known: within 20 %": T["within_20_job"],
+    "RFQ only (AI): drafted": T.get("rfq_ai_drafted"), "RFQ only (AI): median gap %": T.get("rfq_ai_gap_pct"),
+    "RFQ only (AI): within 20 %": T.get("rfq_ai_within_20")}).sort_values("package")
+H = IN / "accuracy_history.csv"
+hist = pd.read_csv(H) if H.is_file() else pd.DataFrame()
+now = S.assign(date=date.today().isoformat())[["date", "package", "items known: median gap %",
+                                                "RFQ only (AI): median gap %"]]
+hist = pd.concat([hist[hist["date"] != date.today().isoformat()] if len(hist) else hist, now], ignore_index=True)
+hist.to_csv(H, index=False)
+trend = hist.pivot_table(index="package", columns="date", values="items known: median gap %").round(1)
 (IN / "accuracy_by_package.md").write_text("# Accuracy per package\n\n"
+    f"Updated {date.today().isoformat()}. Median gap of the draft total against the yardstick (offer sent, or our own "
+    "costing where the note says so), each job left out of its own library. 'Items known' = the item list or "
+    "wording is given (BOQ, offer wording, customer BOM); 'RFQ only (AI)' = drafted from the customer's RFQ folder "
+    "with the language-model reader, on jobs it was not tuned on.\n\n" + S.to_markdown(index=False)
+    + "\n\n## Trend: items known, median gap % by date\n\n" + trend.to_markdown()
+    + "\n\n## Full table\n\n"
     "median_gap_job_pct: item list / wording given (past BOQ, offer wording, customer BOM; see note). "
     "rfq_only_*: drafted from the RFQ folder alone, line rules. rfq_ai_*: the same with the language-model reader, "
     "on jobs it was not tuned on (gap vs offer total).\n\n" + T.to_markdown(index=False),

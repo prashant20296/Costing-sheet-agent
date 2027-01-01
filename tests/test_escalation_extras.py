@@ -11,7 +11,8 @@ def test_escalation_compounds_monthly_and_unknown_job_is_one(monkeypatch):
     f = rules.escalation("A", to=date(2026, 1, 1), rate=0.005)
     assert abs(f - 1.005 ** (365 / 30.4375)) < 1e-9
     assert rules.escalation("unknown job", to=date(2026, 1, 1), rate=0.005) == 1.0
-    assert rules.escalation("A", to=date(2024, 1, 1), rate=0.005) == 1.0      # never deflates a later price
+    f_back = rules.escalation("A", to=date(2024, 1, 1), rate=0.005)         # a newer price brought back
+    assert abs(f_back - 1.005 ** (-366 / 30.4375)) < 1e-9
 
 
 def test_rate_from_env_overrides(monkeypatch):
@@ -71,3 +72,28 @@ def test_blank_quantity_is_flagged_not_hidden():
     assert qty_flags({**base, "quantity": 4, "quantity_stated": True}) == []
     e = p1_item({**base, "quantity": None, "quantity_stated": False})
     assert e.qty == 1 and QTY_MISSING in e.flags
+
+
+def test_steel_index_interpolates_and_is_flat_outside(monkeypatch):
+    monkeypatch.setenv("COSTING_ESCALATION", "0.01")
+    monkeypatch.setattr(rules, "_STEEL", [(date(2024, 1, 1), 2.0), (date(2024, 7, 1), 3.0)])
+    assert abs(rules.steel_index(date(2024, 4, 1)) - 2.0 - 91 / 182) < 1e-9
+    after = rules.steel_index(date(2025, 7, 1))
+    assert abs(after - 3.0 * 1.01 ** rules.months_between(date(2024, 7, 1), date(2025, 7, 1))) < 1e-9
+    assert rules.steel_index(date(2023, 1, 1)) < 2.0
+
+
+def test_steel_escalation_only_when_on_and_price_date(monkeypatch):
+    monkeypatch.setenv("COSTING_ESCALATION", "0.01")
+    monkeypatch.setattr(rules, "_DATES", {"J": date(2024, 1, 1)})
+    monkeypatch.setattr(rules, "_STEEL", [(date(2024, 1, 1), 2.0), (date(2024, 7, 1), 3.0)])
+    monkeypatch.setenv("COSTING_STEEL_INDEX", "0")
+    rules.set_price_date(date(2024, 7, 1))
+    try:
+        assert rules.steel_escalation("J") == rules.escalation("J")
+        monkeypatch.setenv("COSTING_STEEL_INDEX", "1")
+        assert abs(rules.steel_escalation("J") - 1.5) < 1e-9
+        rules.set_price_date(date(2024, 1, 1))
+        assert rules.escalation("J") == 1.0
+    finally:
+        rules.set_price_date(None)

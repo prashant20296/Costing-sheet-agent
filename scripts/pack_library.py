@@ -14,7 +14,8 @@ SUBDIRS = ("batch", "manifest")
 KEEP_FILES = ["part_library_*.csv", "rfq_need_*_need.csv", "rfq_need_*_with_drawings_need.csv",
               "rfq_spec_finish_*.csv", "rfq_drawings_*_drawings.csv",
               "offer_costing_gap_pkg*_items.csv",          # offer-only extras shown as options (skids.py)
-              "skid_kind_rates_pkg*.csv"]                  # P2 budget check by weight (skid_profile.py)
+              "skid_kind_rates_pkg*.csv",                  # P2 budget check by weight (skid_profile.py)
+              "steel_index.csv"]                           # carbon-steel AED/kg from our POs (rules.py)
 
 
 def files():

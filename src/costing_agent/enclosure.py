@@ -18,7 +18,7 @@ from statistics import median
 
 import pandas as pd
 
-from .rules import escalation
+from .rules import escalation, steel_escalation
 from .generator import material_hint
 
 _NUM = r"(\d{2,5}(?:\.\d+)?(?:\s*\+\s*\d{2,4})?)"
@@ -118,11 +118,16 @@ def load_tabs(batch_dir: Path) -> pd.DataFrame:
                 continue          # weight, sets or total mis-read: not a usable reference
             per_kg: dict[str, float] = {}
             esc = escalation(f.parent.name)                    # past price -> today's money (rules.py)
+            fam = _tab_family(s.get("boq", []), title)
+            esc_steel = steel_escalation(f.parent.name) if fam == "steel" else esc
             for ln in s.get("lines", []):
                 cat = ln.get("category") or "other"
                 if cat in ("margin", "contingency") or not ln.get("amount"):
                     continue
-                per_kg[cat] = per_kg.get(cat, 0) + ln["amount"] / kg * esc
+                per_kg[cat] = per_kg.get(cat, 0) + ln["amount"] / kg * (esc_steel if cat == "material" else esc)
+            # the tab price follows steel for its carbon-steel material share, the flat rate for the rest
+            mat = sum(ln.get("amount") or 0 for ln in s.get("lines", []) if ln.get("category") == "material")
+            blend = esc + (esc_steel - esc) * min(max(mat / total, 0.0), 1.0)
             t = s.get("totals") or {}
             # the offer line this tab was quoted as (unit rate within 10 %): its wording is the customer's,
             # the same kind of text a new RFQ gives, so neighbours are searched on it
@@ -135,7 +140,7 @@ def load_tabs(batch_dir: Path) -> pd.DataFrame:
                          "family": _tab_family(s.get("boq", []), title),
                          "L": dims[0], "W": dims[1], "H": dims[2], "area_m2": area, "sets": sets,
                          "kg_unit": round(kg_unit, 2), "kg_m2": round(kg_unit / area, 3),
-                         "price_unit": round(total / sets * esc, 2), "price_m2": round(total / sets / area * esc, 2),
+                         "price_unit": round(total / sets * blend, 2), "price_m2": round(total / sets / area * blend, 2),
                          "margin_pct": t.get("margin_pct_effective"),
                          "contingency_pct": t.get("contingency_pct_effective"),
                          **{f"kg:{c}": round(v, 4) for c, v in per_kg.items()}})
