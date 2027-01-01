@@ -60,3 +60,14 @@ def test_customer_habit(tmp_path):
     assert customer_extras("ACME", exclude="1", gap_items=gap, manifest=man)            # 1 of 2 = half: yes
     assert customer_extras("ACME", exclude="1", gap_items=gap, manifest=man, share=0.6) == []
     assert customer_extras("Other", gap_items=gap, manifest=man) == []                 # no past jobs
+
+
+def test_blank_quantity_is_flagged_not_hidden():
+    from costing_agent.rfq_ai import QTY_CHECK, QTY_MISSING, p1_item, qty_flags
+    base = {"description": "panel SS316 800 x 600 x 300 mm", "kind": "enclosure", "material": "SS316",
+            "illuminated": None, "height_m": None, "length_mm": 800, "width_mm": 600, "height_mm": 300}
+    assert qty_flags({**base, "quantity": None, "quantity_stated": False}) == [QTY_MISSING]
+    assert qty_flags({**base, "quantity": 4, "quantity_stated": False}) == [QTY_CHECK]
+    assert qty_flags({**base, "quantity": 4, "quantity_stated": True}) == []
+    e = p1_item({**base, "quantity": None, "quantity_stated": False})
+    assert e.qty == 1 and QTY_MISSING in e.flags

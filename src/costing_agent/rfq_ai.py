@@ -70,7 +70,12 @@ take the overall ones, not those of doors, plates or parts. A box has three size
 and say in unclear which one is missing. height_m is for poles only.
 - A quantity in the request itself (mail, RFQ form, material requisition, file name) wins over a note on a \
 drawing ('9 units required' on a GA may be one area or an older revision): use it and put the other in unclear.
-- File names are evidence too: "Windsock pole_10MTR H_11 Nos.pdf" means 11 poles of 10 m. The same drawing in several
+- Where counts stand: a 'Qty' / 'Total Qty' / 'No. of units' column on the item's row of a table (take the total, \
+not 'Qty per Panel'); 'QUANTITY REQ'D = (14Nos.)'; 'similar for all 6 no.s' = 6 units; a count per tag list \
+(tags JB-101 to JB-124 = 24). A count of parts on a drawing (earth studs, bolts, glands, lifting lugs, hinges) is \
+never the item's quantity.
+- File names are evidence too: "Windsock pole_10MTR H_11 Nos.pdf" means 11 poles of 10 m; a folder "Panel 9 Nos" \
+means 9 panels. The same drawing in several
   files or revisions is one item.
 - quote: copy the words exactly as they stand in the document or its file name."""
 
@@ -360,7 +365,23 @@ def p1_item(it: dict, tabs=None):
     e = item_from_text(item_text(it, 1), it["quantity"])
     if e is not None and note:
         e.flags.append(note)
+    if e is not None:
+        e.flags += qty_flags(it)
     return e
+
+
+QTY_MISSING = "quantity not in the RFQ documents: 1 assumed - enter the quantity (the total follows it)"
+QTY_CHECK = "quantity probable, not plainly stated: check"
+
+
+def qty_flags(it: dict) -> list[str]:
+    """Flags for a quantity the documents do not give: most P1 offer quantities that the reading missed are not in
+    the customer files at all (19 of 33 unseen jobs, 1 Jan trial) but came by mail or phone."""
+    if not it.get("quantity"):
+        return [QTY_MISSING]
+    if it.get("quantity_stated") is False:
+        return [QTY_CHECK]
+    return []
 
 
 def p1_completed(it: dict, tabs=None) -> tuple[dict, str | None]:

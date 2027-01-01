@@ -697,6 +697,11 @@ def _draft_p1(a) -> None:
         print(f"  extra (in total): {label}: " + (f"{amount:,.0f}" if amount else "quote") + f"  [{note}]")
     for label, amount, note in d.options:
         print(f"  option (not in total): {label}: " + (f"{amount:,.0f}" if amount else "quote") + f"  [{note}]")
+    from .rfq_ai import QTY_MISSING
+    no_qty = [it for it in d.items if QTY_MISSING in it.flags]
+    if no_qty:
+        print(f"  QUANTITY NOT FOUND for {len(no_qty)} of {len(d.items)} types: the total counts 1 of each; "
+              f"enter the quantities in column I of the draft (yellow rows) and the total follows")
 
 
 def main(argv: list[str] | None = None) -> None:
