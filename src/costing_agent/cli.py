@@ -566,6 +566,9 @@ def _draft_rfq_lines(a, folder: Path, inq: str, pkg: int) -> None:
         from .rfq_ai import item_text, read_rfq
         name = {1: "Enclosures & Shelters", 7: "Windsocks & Poles", 9: "GRP & Sunshades"}[pkg]
         r = read_rfq(folder, inq, name, scans=a.azure)
+        if pkg == 1:                     # extras asked in the documents (the model leaves spec clauses out)
+            from .rfq_ai import rfq_documents
+            a.doc_texts = [t for _l, t in rfq_documents(folder)]
         for label, role in r.documents:
             print(f"  {role.replace('_', ' ')}: {label}")
         notes = [None] * len(r.items)
@@ -628,6 +631,15 @@ def _draft_rfq_lines(a, folder: Path, inq: str, pkg: int) -> None:
     {1: _draft_p1, 7: _draft_p7, 9: _draft_p9}[pkg](b)
 
 
+def _p1_customer(inq: str) -> str | None:
+    import csv as _csv
+    f = Path("data/interim/packages/pkg1/manifest/manifest_inquiries.csv")
+    if not f.is_file():
+        return None
+    with open(f, encoding="utf-8-sig") as fh:
+        return next((r["customer"] for r in _csv.DictReader(fh) if r["inquiry_id"] == inq), None)
+
+
 def _draft_p1(a) -> None:
     """Package 1 draft: enclosure items (type, size, qty, material) -> size-based costing."""
     import json
@@ -664,13 +676,27 @@ def _draft_p1(a) -> None:
         (items if it else skipped).append(it or t)
     if not items:
         raise SystemExit("no size (L x W x H) found in the items given")
+    # lines without a box size that ask for testing, design, transport or painting are priced as extras
+    from .enclosure import extra_cause
+    from .skids import load_offer_extras
+    services = [t for t in skipped if extra_cause(t)]
+    if not getattr(a, "takeoff", None):  # an estimator's item sheet already says which extras are wanted
+        from .enclosure import customer_extras, extras_from_documents
+        services += customer_extras(getattr(a, "customer", None) or _p1_customer(a.inquiry), exclude=a.inquiry)
+        services += extras_from_documents(getattr(a, "doc_texts", None) or [])
+    skipped = [t for t in skipped if not extra_cause(t)]
     # the inquiry's own costing (if any: a past job being re-drafted) never feeds its draft
-    d = make_enclosure_draft(a.inquiry, items, load_tabs(batch), exclude_job=a.inquiry)
+    d = make_enclosure_draft(a.inquiry, items, load_tabs(batch), exclude_job=a.inquiry, services=services,
+                             shares=load_offer_extras([1]))
     d.flags += [f"no size in '{t[:80]}': not priced" for t in skipped]
     path = write_enclosure_draft(d, a.out / f"{a.inquiry}_draft.xlsx")
     print(f"{path}: {len(d.items)} enclosure types, draft total {d.final_total:,.2f}, {len(d.flags)} flags")
     for it in d.items:
         print(f"  {it.type} {it.family} {it.dims} x{it.qty:g}: {it.kg_unit} kg/unit, unit price {it.unit_price}")
+    for label, amount, note in d.extras:
+        print(f"  extra (in total): {label}: " + (f"{amount:,.0f}" if amount else "quote") + f"  [{note}]")
+    for label, amount, note in d.options:
+        print(f"  option (not in total): {label}: " + (f"{amount:,.0f}" if amount else "quote") + f"  [{note}]")
 
 
 def main(argv: list[str] | None = None) -> None:

@@ -19,6 +19,7 @@ from statistics import median
 
 import pandas as pd
 
+from .rules import escalation
 from .enclosure import box_area_m2, item_from_text as enc_item, parse_dims, parse_qty, price_item, text_similarity
 
 K, W_TEXT = 3, 2.0
@@ -61,7 +62,9 @@ def load_grp_tabs(batch_dir: Path) -> pd.DataFrame:
             area = box_area_m2(dims)
             if not area or pieces <= 0:
                 continue
-            sell = total / pieces
+            esc = escalation(f.parent.name)                    # past price -> today's money (rules.py)
+            sell = total / pieces * esc
+            ln = {**ln, "rate": ln["rate"] * esc}
             rows.append({"job": f.parent.name, "sheet": s.get("sheet"), "text": s.get("title") or "",
                          "area_m2": area, "moulder_unit": ln["rate"], "moulder_m2": ln["rate"] / area,
                          "sell_unit": round(sell, 2), "markup": round(sell / ln["rate"], 3)})

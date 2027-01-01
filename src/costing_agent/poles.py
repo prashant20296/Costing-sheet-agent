@@ -22,6 +22,7 @@ from statistics import median
 
 import pandas as pd
 
+from .rules import escalation
 from .enclosure import text_similarity
 
 K, W_TEXT, W_KIND, W_FAMILY, W_LIT, HEIGHT_EXP = 3, 1.0, 3.0, 1.0, 1.0, 0.5
@@ -106,7 +107,7 @@ def load_refs(batch_dir: Path) -> pd.DataFrame:
             match = next((t for t in tabs if any(abs(u / rate - 1) <= 0.10 for u in t[1])), None)
             rows.append({"job": f.parent.name, "customer": offer.get("customer") or "", "text": desc,
                          "height_m": parse_height(desc), "kind": kind_of(desc), "family": family_of(desc),
-                         "lit": lit_of(desc), "qty": it.get("qty"), "rate": round(rate, 2),
+                         "lit": lit_of(desc), "qty": it.get("qty"), "rate": round(rate * escalation(f.parent.name), 2),
                          "tab": match[0] if match else None, "kg_unit": match[3] if match else None,
                          **({f"share:{c}": round(v, 4) for c, v in match[2].items()} if match else {})})
     return pd.DataFrame(rows)

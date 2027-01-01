@@ -18,6 +18,7 @@ from statistics import median
 
 import pandas as pd
 
+from .rules import escalation
 from .enclosure import text_similarity
 from .item_rates import PricedLine, kind_of, per_set_weight, price_one
 
@@ -102,13 +103,14 @@ def load_job_ratios(batch_dirs) -> pd.DataFrame:
             ratio = (c[c["category"] != "material"].groupby("category")["amount"].sum() / boq).to_dict()
             if boq_services > 0:
                 ratio["services_in_boq"] = boq_services / boq
-            per_kg = {k: v * boq / kg for k, v in ratio.items()} if kg > 0 else {}
+            esc = escalation(r.inquiry_id)                       # money per kg -> today's money (rules.py)
+            per_kg = {k: v * boq / kg * esc for k, v in ratio.items()} if kg > 0 else {}
             rows.append({"job": r.inquiry_id, "pkg": bdir.parent.name, "customer": r.customer,
                          "text": " ".join(b["description"].dropna().astype(str)),
                          "material": round(boq, 2), "final_total": r.final_total,
                          "ratio_total": round(r.final_total / boq, 4),
                          "kg": round(kg, 2), "weighed_share": round(weighed / boq, 3),
-                         "addon_per_kg": round((r.final_total - boq) / kg, 4) if kg > 0 else None,
+                         "addon_per_kg": round((r.final_total - boq) / kg * esc, 4) if kg > 0 else None,
                          **{f"k:{k}": round(v, 4) for k, v in per_kg.items()},
                          "offer_total": getattr(r, "offer_total", None),
                          **{f"r:{k}": round(v, 4) for k, v in ratio.items()}})

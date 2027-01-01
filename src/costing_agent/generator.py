@@ -16,6 +16,7 @@ from statistics import median
 
 import pandas as pd
 
+from .rules import escalation
 from .rules import blank_from_net, fmt_size, load_rules, parse_size
 from .steel_tables import standard_kg_per_m
 
@@ -114,6 +115,8 @@ def load_history(batch_dir: Path, exclude: set[str] | None = None) -> History:
         r = pd.concat(snaps, ignore_index=True)
         r = r[~((r["basis"] == "pct") & ((r["value"] <= 0) | (r["value"] > 60)))]   # mis-read percentages
         r = r[r["value"] > 0]
+        money = r["basis"] != "pct"                        # money rates -> today's money (rules.py)
+        r.loc[money, "value"] = r.loc[money, "value"] * r.loc[money, "job"].map(escalation)
         for (cat, basis), g in r.groupby(["category", "basis"]):
             rate = _rate(g["value"], g["job"])
             if rate:
@@ -125,6 +128,7 @@ def load_history(batch_dir: Path, exclude: set[str] | None = None) -> History:
         b = b[(b["total_weight_kg"] > 0) & (b["amount"] > 0)]
         b = b.assign(rkg=b["amount"] / b["total_weight_kg"], fam=b["material"].map(material_family))
         b = b[(b["rkg"] > 0.5) & (b["rkg"] < 100)]          # whole-assembly prices per 'kg' are not rates
+        b = b.assign(rkg=b["rkg"] * b["job"].map(escalation))
         for fam, g in b.groupby("fam"):
             rate = _rate(g["rkg"], g["job"])
             if rate:

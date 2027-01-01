@@ -12,6 +12,7 @@ import pandas as pd
 
 sys.path.insert(0, "src")
 from costing_agent.poles import item_from_text, load_refs, make_pole_draft  # noqa: E402
+from costing_agent.rules import to_job_date  # noqa: E402
 
 BATCH = Path(sys.argv[1] if len(sys.argv) > 1 else "data/interim/packages/pkg7/batch")
 OUT = "data/interim/backtest_pkg7"
@@ -22,6 +23,7 @@ items_out, jobs_out = [], []
 for job, g in refs.groupby("job"):
     its = [item_from_text(r.text, r.qty) for r in g.itertuples()]
     d = make_pole_draft(job, its, refs, exclude_job=job)
+    to_job_date(d, job)                      # today's money -> money of the offer's date
     for it, r in zip(d.items, g.itertuples()):
         items_out.append({"inquiry_id": job, "description": r.text[:100], "kind": it.kind, "family": it.family,
                           "lit": it.lit, "height_m": it.height_m, "qty": it.qty, "draft_unit": it.unit_price,

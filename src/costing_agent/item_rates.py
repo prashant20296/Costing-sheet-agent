@@ -21,6 +21,7 @@ from statistics import median
 
 import pandas as pd
 
+from .rules import escalation
 from .enclosure import text_similarity
 
 KINDS = [
@@ -212,6 +213,10 @@ def load_library(batch_dirs) -> pd.DataFrame:
                         rec["unit_price"] = up
                 if rec["per_kg"] is None and rec["unit_price"] is None:
                     continue
+                esc = escalation(f.parent.name)          # past price -> today's money (rules.py)
+                for c in ("amount", "per_kg", "unit_price"):
+                    if rec[c] is not None:
+                        rec[c] = rec[c] * esc
                 rows.append(rec)
     return pd.DataFrame(rows)
 

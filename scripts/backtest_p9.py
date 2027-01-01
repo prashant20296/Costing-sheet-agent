@@ -15,6 +15,7 @@ import pandas as pd
 sys.path.insert(0, "src")
 from costing_agent.enclosure import load_tabs  # noqa: E402
 from costing_agent.sunshades import load_grp_tabs, make_p9_draft  # noqa: E402
+from costing_agent.rules import to_job_date  # noqa: E402
 
 B9, B1 = Path("data/interim/packages/pkg9/batch"), Path("data/interim/packages/pkg1/batch")
 grp, p1 = load_grp_tabs(B9), load_tabs(B1)
@@ -31,6 +32,7 @@ for f in sorted(B9.glob("*/*.json")):
     if not lines:
         continue
     d = make_p9_draft(f.parent.name, [(t, q) for t, q, _ in lines], grp, p1, exclude_job=f.parent.name)
+    to_job_date(d, f.parent.name)            # today's money -> money of the offer's date
     for it, (t, q, rate) in zip(d.items, lines):
         items_out.append({"inquiry_id": f.parent.name, "description": t[:100], "kind": it.kind,
                           "area_m2": it.area_m2, "qty": it.qty, "moulder_unit": it.moulder_unit, "markup": it.markup,

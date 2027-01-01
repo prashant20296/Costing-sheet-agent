@@ -15,6 +15,7 @@ import pandas as pd
 sys.path.insert(0, "src")
 from costing_agent.cli import SKID_LIBRARY  # noqa: E402
 from costing_agent.item_rates import kind_of, load_library, per_set_weight  # noqa: E402
+from costing_agent.rules import to_job_date  # noqa: E402
 from costing_agent.skids import load_job_ratios, make_skid_draft  # noqa: E402
 
 # usage: python scripts/backtest_skids.py [TEST_PACKAGES] [LIBRARY_PACKAGES] [ADD_ON_JOB_PACKAGES]
@@ -59,6 +60,7 @@ for j in jobs[jobs["pkg"].isin([f"pkg{p}" for p in TEST])].itertuples():
     if need is None:
         continue
     d = make_skid_draft(j.job, need, lib, jobs, pkg=j.pkg, exclude_job=j.job)
+    to_job_date(d, j.job)                    # today's money -> money of the costing's date
     priced = sum(pl.unit_price is not None for pl in d.lines)
     offer = j.offer_total if isinstance(j.offer_total, (int, float)) and j.offer_total == j.offer_total else None
     out.append({"inquiry_id": j.job, "pkg": j.pkg, "lines": len(d.lines), "priced_pct": round(100 * priced / max(len(d.lines), 1)),
@@ -102,6 +104,7 @@ for p in TEST:
                 ok = False
                 break
             d = make_skid_draft(job, need, lib, jobs, pkg=f"pkg{p}", exclude_job=job)
+            to_job_date(d, job)
             draft += d.final_total * t.mult
         if not ok or draft <= 0:
             continue

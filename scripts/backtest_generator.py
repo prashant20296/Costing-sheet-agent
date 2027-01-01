@@ -11,6 +11,7 @@ import pandas as pd
 from costing_agent.curation import load_curation, no_offer_yardstick
 from costing_agent.draft_xlsx import write_draft
 from costing_agent.generator import _one, material_by_job, load_history, load_job_profiles, make_draft
+from costing_agent.rules import to_job_date  # noqa: E402
 
 BATCH = Path(sys.argv[1] if len(sys.argv) > 1 else "data/interim/packages/pkg8/batch")
 NEED = Path(sys.argv[2] if len(sys.argv) > 2 else "data/interim/rfq_need_pkg8_need.csv")
@@ -50,6 +51,7 @@ for inq, g in need.groupby("inquiry_id"):
                    rfq_texts=list(drawings.loc[drawings["inquiry_id"] == inq, "finishes"].dropna())
                    + list(spec.loc[spec["inquiry_id"] == inq, "sentence"].dropna()),
                    material_jobs=MAT)
+    to_job_date(d, inq)                      # today's money -> money of the offer's date
     write_draft(d, Path("outputs/drafts") / f"{inq}_draft.xlsx")
     boq_f = _one(BATCH / inq, "*_boq_lines.csv")
     actual = pd.read_csv(boq_f, dtype={"part_no": str}) if boq_f is not None else pd.DataFrame()

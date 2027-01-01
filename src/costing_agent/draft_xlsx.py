@@ -488,8 +488,30 @@ def write_enclosure_draft(d, path: str | Path) -> Path:
         ws.cell(r + 1, 1, "Unit price")
         ws.cell(r + 1, 5, f'=IF(I{ir}>0,E{r}/I{ir},"")')
         r += 3
+    extras = getattr(d, "extras", []) or []
+    if extras:
+        ws.cell(r, 1, "Extras asked in the RFQ (not in the box price)").font = BOLD
+        for label, amount, note in extras:
+            r += 1
+            ws.cell(r, 1, label)
+            ws.cell(r, 5, amount if amount else "quote")
+            ws.cell(r, 6, note)
+            totals.append(r)
+            if not amount:
+                for c in range(1, 7):
+                    ws.cell(r, c).fill = FLAG
+        r += 2
     ws.cell(r, 1, "TOTAL PRICE (draft)").font = BOLD
-    ws.cell(r, 5, "=" + ("+".join(f"E{t}" for t in totals) if totals else "0")).font = BOLD
+    ws.cell(r, 5, "=" + ("+".join(f"N(E{t})" for t in totals) if totals else "0")).font = BOLD
+    options = getattr(d, "options", []) or []
+    if options:
+        r += 2
+        ws.cell(r, 1, "Options (not in the total)").font = BOLD
+        for label, amount, note in options:
+            r += 1
+            ws.cell(r, 1, label)
+            ws.cell(r, 5, amount if amount else "quote")
+            ws.cell(r, 6, note)
     for col, w in zip("ABCDEFGHIJKLMN", (24, 50, 9, 10, 12, 30, 9, 10, 7, 8, 10, 10, 40, 50)):
         ws.column_dimensions[col].width = w    # F holds W (mm) above and the cost source below
     ws.freeze_panes = ws.cell(r0 + 1, 1)

@@ -18,6 +18,7 @@ from statistics import median
 
 import pandas as pd
 
+from .rules import escalation
 from .generator import material_hint
 
 _NUM = r"(\d{2,5}(?:\.\d+)?(?:\s*\+\s*\d{2,4})?)"
@@ -116,11 +117,12 @@ def load_tabs(batch_dir: Path) -> pd.DataFrame:
             if not area or not 2 <= kg_unit / area <= 250 or not 4 <= total / kg <= 400:
                 continue          # weight, sets or total mis-read: not a usable reference
             per_kg: dict[str, float] = {}
+            esc = escalation(f.parent.name)                    # past price -> today's money (rules.py)
             for ln in s.get("lines", []):
                 cat = ln.get("category") or "other"
                 if cat in ("margin", "contingency") or not ln.get("amount"):
                     continue
-                per_kg[cat] = per_kg.get(cat, 0) + ln["amount"] / kg
+                per_kg[cat] = per_kg.get(cat, 0) + ln["amount"] / kg * esc
             t = s.get("totals") or {}
             # the offer line this tab was quoted as (unit rate within 10 %): its wording is the customer's,
             # the same kind of text a new RFQ gives, so neighbours are searched on it
@@ -133,7 +135,7 @@ def load_tabs(batch_dir: Path) -> pd.DataFrame:
                          "family": _tab_family(s.get("boq", []), title),
                          "L": dims[0], "W": dims[1], "H": dims[2], "area_m2": area, "sets": sets,
                          "kg_unit": round(kg_unit, 2), "kg_m2": round(kg_unit / area, 3),
-                         "price_unit": round(total / sets, 2), "price_m2": round(total / sets / area, 2),
+                         "price_unit": round(total / sets * esc, 2), "price_m2": round(total / sets / area * esc, 2),
                          "margin_pct": t.get("margin_pct_effective"),
                          "contingency_pct": t.get("contingency_pct_effective"),
                          **{f"kg:{c}": round(v, 4) for c, v in per_kg.items()}})
@@ -381,12 +383,119 @@ class EncDraft:
     items: list
     final_total: float
     flags: list
+    extras: list = field(default_factory=list)     # (label, amount, basis note): asked in the RFQ, in the total
+    options: list = field(default_factory=list)    # (label, amount, basis note): shown beside the total
+
+
+# Extras the customer asks for besides the boxes (offer-vs-costing analysis 31 Dec, P1: testing / certification
+# priced in 86 of 219 offers at a median 5 % of the rest; painting 16 offers ~13 %; transport, design). The box
+# price (past tabs) never holds them. cause -> (words, how): how = ("rate", AED, note) the estimator's rate (26 Dec),
+# ("share", gap cause) the median share of past P1 offers, ("option", gap cause) shown beside the total only.
+EXTRA_RULES = [
+    ("Load testing", re.compile(r"load\s*test|proof\s*load|dnv\s*2\.7|lifting\s*test", re.I),
+     ("rate", 9500.0, "estimator rate: AED 7,500 - 12,500 per unit or lot")),
+    ("Design / structural calculation", re.compile(r"design\s*calc|calculation|structural\s*analysis|blast", re.I),
+     ("rate", 8500.0, "estimator rate: per unit")),
+    ("Ingress (IP / NEMA) testing & third-party certification",
+     re.compile(r"\bip\s?[56]\d\b|nema|ingress|third.?party|certif|\btpi\b|witness|\btest", re.I),
+     ("share", "testing / certification")),
+    ("Transport / packing", re.compile(r"transport|delivery|packing|crat(e|ing)|freight|pallet", re.I),
+     ("share", "transport / packing")),
+    ("Painting / coating (if not in the box price)", re.compile(r"paint|coating|galvani", re.I),
+     ("option", "painting / coating")),
+]
+
+
+# In the customer's own documents the words are stricter: an enclosure spec names IP66 as a rating without
+# asking for a test, and every RFQ names a delivery place (transport is left to the take-off text).
+DOC_EXTRA = [
+    ("Load testing", re.compile(r"load\s*test|proof\s*load|dnv\s*2\.7[-\s]?1|lifting\s*test", re.I)),
+    ("Design / structural calculation",
+     re.compile(r"(design|structural|lifting|wind\s*load|blast)\s*(calculation|analysis|report)", re.I)),
+    ("Ingress (IP / NEMA) testing & third-party certification",
+     re.compile(r"(\bip\s?[56]\d\b|ingress|nema\s*\d?x?).{0,40}\btest|\btest\w*.{0,40}(\bip\s?[56]\d\b|ingress)|"
+                r"third.?party\s*(inspection|certif|test)|\btpi\b", re.I)),
+    ("Painting / coating (if not in the box price)", re.compile(r"paint(ing)?\s*(system|spec|procedure)|"
+                                                               r"coating\s*system|dft\s*\d", re.I)),
+]
+
+
+def extras_from_documents(texts: list[str]) -> list[str]:
+    """The words in the customer's documents that ask for an extra (one snippet per kind)."""
+    out = []
+    for label, rx in DOC_EXTRA:
+        for t in texts:
+            m = rx.search(t or "")
+            if m:
+                out.append(f"{label}: \"{t[max(m.start() - 30, 0):m.end() + 30].strip()}\"")
+                break
+    return out
+
+
+_SUFFIX = {"LLC", "LTD", "LIMITED", "FZE", "FZCO", "FZC", "FZ", "CO", "COMPANY", "WLL", "PJSC", "INC", "THE"}
+
+
+def _cust_key(name) -> str:
+    """'Acme L.L.C.' and 'ACME LLC' are one customer: letters only, legal suffixes dropped."""
+    words = re.sub(r"[^A-Z ]", "", re.sub(r"[.&,/-]", "", str(name or "").upper())).split()
+    return "".join(w for w in words if w not in _SUFFIX)[:12]
+
+
+def customer_extras(customer: str | None, exclude: str | None = None,
+                    gap_items: Path = Path("data/interim/offer_costing_gap_pkg1_items.csv"),
+                    manifest: Path = Path("data/interim/packages/pkg1/manifest/manifest_inquiries.csv"),
+                    min_jobs: int = 2, share: float = 0.5) -> list[str]:
+    """Testing the customer's own past P1 offers priced in at least half the jobs (2+ other jobs): RFQs rarely say
+    it (trial 31 Dec: RFQ words F1 0.28), the customer's habit does (leave-one-out over 219 offers: F1 0.62)."""
+    if not customer or not gap_items.is_file() or not manifest.is_file():
+        return []
+    o = pd.read_csv(gap_items, dtype={"inquiry_id": str})
+    m = pd.read_csv(manifest, dtype=str)
+    mine = set(m.loc[m["customer"].map(_cust_key) == _cust_key(customer), "inquiry_id"]) - {exclude}
+    jobs = [j for j in o["inquiry_id"].unique() if j in mine]
+    if len(jobs) < min_jobs:
+        return []
+    tested = [j for j in jobs if ((o["inquiry_id"] == j) & (o["cause"] == "testing / certification")).any()]
+    if len(tested) / len(jobs) < share:
+        return []
+    return [f"Ingress (IP / NEMA) testing & third-party certification: customer's habit, priced in "
+            f"{len(tested)} of its {len(jobs)} past P1 offers"]
+
+
+def extra_cause(text: str) -> str | None:
+    return next((label for label, rx, _how in EXTRA_RULES if rx.search(str(text or ""))), None)
+
+
+def price_extras(services: list[str], box_total: float, shares: pd.DataFrame | None) -> tuple[list, list]:
+    """Asked extras -> (in the total, options). Each kind once per inquiry."""
+    seen, extras, options = set(), [], []
+    share = {} if shares is None or shares.empty else shares.set_index("cause")["pct_median"].to_dict()
+    for text in services:
+        named = [r for r in EXTRA_RULES if str(text or "").startswith(r[0] + ":")]   # from extras_from_documents
+        for label, rx, how in named or EXTRA_RULES:
+            if label in seen or not (named or rx.search(str(text or ""))):
+                continue
+            seen.add(label)
+            if how[0] == "rate":
+                extras.append((label, how[1], how[2]))
+            else:
+                pct = share.get(how[1])
+                amount = round(box_total * pct, 2) if pct and box_total else None
+                note = (f"{pct:.1%} of the boxes = median share in past P1 offers" if pct else "no past share: quote")
+                (extras if how[0] == "share" else options).append((label, amount, note))
+            break
+    return extras, options
 
 
 def make_enclosure_draft(inquiry_id: str, items: list[EncItem], tabs: pd.DataFrame,
-                         exclude_job: str | None = None) -> EncDraft:
+                         exclude_job: str | None = None, services: list[str] | None = None,
+                         shares: pd.DataFrame | None = None) -> EncDraft:
+    """services: the RFQ's non-box lines (testing, design, transport, painting ...), priced as extras."""
     for it in items:
         price_item(it, tabs, exclude_job)
     total = sum(sum(c[4] for c in it.costs) for it in items)
     flags = [f"{it.label[:60]}: {f}" for it in items for f in it.flags]
-    return EncDraft(inquiry_id, items, round(total, 2), flags)
+    extras, options = price_extras(services or [], total, shares) if services else ([], [])
+    total += sum(a for _l, a, _n in extras if a)
+    flags += [f"extra asked in the RFQ, priced: {lb} ({n})" for lb, _a, n in extras]
+    return EncDraft(inquiry_id, items, round(total, 2), flags, extras, options)

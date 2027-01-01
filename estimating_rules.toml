@@ -10,3 +10,8 @@
 # median +5 mm length, +29 mm width; rounded to 10 / 30. Re-measure when more orders are linked.
 allow_length_mm = 10
 allow_width_mm = 30
+
+[prices]
+# past prices rise 0.25-0.5 % a month (Prashant, 31 Dec 2026): reused past prices are brought to today's money.
+# Value chosen by back-test (see outputs/analysis); env COSTING_ESCALATION overrides for a run.
+escalation_per_month = 0.00375

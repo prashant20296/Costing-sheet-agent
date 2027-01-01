@@ -22,6 +22,10 @@ sys.path.insert(0, "src")
 from costing_agent.azure_di import LEDGER as DI_LEDGER, spent_this_month  # noqa: E402
 from costing_agent.enclosure import box_area_m2, item_from_text, load_tabs, make_enclosure_draft, parse_dims  # noqa: E402
 from costing_agent.foundry import LEDGER, SpendingCapReached  # noqa: E402
+from costing_agent.rules import to_job_date  # noqa: E402
+from costing_agent.skids import load_offer_extras  # noqa: E402
+from costing_agent.enclosure import customer_extras, extra_cause, extras_from_documents  # noqa: E402
+from costing_agent.rfq_ai import rfq_documents  # noqa: E402
 from costing_agent.rfq_ai import item_text, other_package, p1_item, read_rfq, sizes_from_drawings  # noqa: E402
 
 warnings.filterwarnings("ignore")
@@ -35,6 +39,7 @@ jobs = pd.read_csv("data/interim/backtest_pkg1_jobs.csv", dtype={"inquiry_id": s
 rules = pd.read_csv("data/interim/backtest_rfq_items_jobs.csv", dtype={"inquiry_id": str}).query("pkg == 'pkg1'")
 rules = rules.set_index("inquiry_id")["gap_pct"]
 tabs = load_tabs(B)
+SHARES = load_offer_extras([1])
 order = sorted(j for j in jobs.index if j in inq.index and jobs.loc[j, "offer_total"] > 0)
 random.Random(1).shuffle(order)
 PAT = re.compile(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d{4,}(?:\.\d+)?")
@@ -97,7 +102,16 @@ for j in order[A:N]:
         out.append({**row, "status": "items without size" if unsized else "no items",
                     "unsized": len(unsized)})
         continue
-    d = make_enclosure_draft(j, items, tabs, exclude_job=j)
+    # extras asked in the customer's documents (the model leaves spec clauses out of its items)
+    doc_texts = [t for _l, t in rfq_documents(Path(inq.loc[j, "local_path"]), leave_out=shows_our_price)]
+    services = [f"{i['description']} {i['quote']}" for i in r.items if i["kind"] == "service"] \
+        + extras_from_documents(doc_texts) + customer_extras(inq.loc[j, "customer"], exclude=j)
+    row["asked"] = "|".join(sorted({extra_cause(x) or "" for x in services} - {""}))
+    d = make_enclosure_draft(j, items, tabs, exclude_job=j, services=services, shares=SHARES)
+    k = to_job_date(d, j)                                                 # today's money -> the offer's date
+    boxes = d.final_total - k * sum(a or 0 for _l, a, _n in d.extras)     # boxes only (before 31 Dec)
+    row["gap_boxes_only_pct"] = round(100 * (boxes / total - 1), 1)
+    row["extras"] = "; ".join(f"{lb}={a or 0:,.0f}" for lb, a, _n in d.extras)
     k = 0
     for rec in items_out:
         if rec["inquiry_id"] == j and rec.get("sized") and k < len(d.items):
@@ -136,6 +150,8 @@ if "other_package" in D:
     groups.append(("no skid / tank / other-package item", D[D["other_package"].fillna("") == ""]))
 for name, g in groups:
     if len(g):
+        print(f"{name}: boxes only {g['gap_boxes_only_pct'].abs().median():.0f} % "
+              f"(within 20 %: {(g['gap_boxes_only_pct'].abs() <= 20).sum()}) -> with asked extras:")
         print(f"{name}: {len(g)} jobs | model median |gap| {g['gap_pct'].abs().median():.0f} %, within 20 %: "
               f"{(g['gap_pct'].abs() <= 20).sum()} | rules {g['rules_gap_pct'].abs().median():.0f} % "
               f"({g['rules_gap_pct'].notna().sum()} jobs) | offer wording {g['offer_wording_gap_pct'].abs().median():.0f} %")
