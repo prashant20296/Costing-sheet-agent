@@ -274,6 +274,9 @@ def price_one(desc: str, qty: float, uom, lib: pd.DataFrame, material=None, weig
         if len(same):
             pl.unit_price, pl.how = float(median(same["unit_price"])), "same key"
             pl.refs = [f"median of {len(same)} past {key['sub']} {key['mat']} plate lines per {pl.uom}"]
+    if key["rating"] and len(cand):
+        # a known other class is no guide: a 6" 150# valve took the 289,000 of 6" #900 actuated ball valves (2 Jan)
+        cand = cand[cand["rating"].isna() | (cand["rating"] == key["rating"])]
     if key["size_in"] and len(cand) and pl.unit_price is None:
         same = cand[cand["size_in"] == key["size_in"]]
         for col in ("sch", "rating"):

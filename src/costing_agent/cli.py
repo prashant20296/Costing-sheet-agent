@@ -441,7 +441,8 @@ def _draft_rfq_items(a, folder: Path, inq: str, pkg: int) -> None:
         m = pd.read_csv(man, dtype=str).set_index("inquiry_id")
         customer = m.loc[inq, "customer"] if inq in m.index else None
     dirs = [Path(f"data/interim/packages/pkg{p}/batch") for p in SKID_LIBRARY[pkg]]
-    jobs = load_job_ratios(dirs)
+    jobs, lib = load_job_ratios(dirs), load_library(dirs)
+    excl = inq if a.as_new else None
     print(f"RFQ {inq} (package {pkg}, {customer or 'customer unknown'}): reading {folder}")
     near, similar = similar_for(inq, folder, jobs, customer=customer, exclude=inq if a.as_new else None)
     print("  past jobs whose RFQ reads most alike:")
@@ -475,9 +476,14 @@ def _draft_rfq_items(a, folder: Path, inq: str, pkg: int) -> None:
                  "this total is incomplete until the take-off sheet is completed and priced with --takeoff"] + r.flags
         for line in report:
             print("  " + line)
+        # the fabrication groups the AI did not find (fittings, steel, pipe most often) from the closest past job
+        best = near.iloc[0] if len(near) else None
+        past = past_job_lines(best["job"], best["pkg"]) if best is not None else []
         t = write_takeoff(a.out.parent / "takeoff" / f"{inq}_takeoff.xlsx", inq, all_need,
-                          "AI take-off", [], None, note="Lines marked bought-out are listed for a supplier quote.")
-        print(f"  take-off sheet to complete: {t}")
+                          "AI take-off", past, best["job"] if best is not None else None,
+                          note="Lines marked bought-out are listed for a supplier quote.",
+                          lib=lib, jobs=jobs, pkg=f"pkg{pkg}", exclude=excl, fill_missing=True)
+        print(f"  take-off sheet to complete (live estimate + checklist tab): {t}")
         if not need:
             raise SystemExit("only bought-out items found: complete the take-off sheet, then "
                              f"`costing-agent draft-rfq {inq} --takeoff {t}`")
@@ -496,8 +502,9 @@ def _draft_rfq_items(a, folder: Path, inq: str, pkg: int) -> None:
         best = near.iloc[0] if len(near) else None
         past = past_job_lines(best["job"], best["pkg"]) if best is not None else []
         t = write_takeoff(a.out.parent / "takeoff" / f"{inq}_takeoff.xlsx", inq, need,
-                          "customer files", past, best["job"] if best is not None else None)
-        print(f"  take-off sheet to fill in: {t}")
+                          "customer files", past, best["job"] if best is not None else None,
+                          lib=lib, jobs=jobs, pkg=f"pkg{pkg}", exclude=excl, fill_missing=bool(need))
+        print(f"  take-off sheet to fill in (live estimate + checklist tab): {t}")
         if not need:
             raise SystemExit("no item list in the RFQ: fill in the take-off sheet, then "
                              f"`costing-agent draft-rfq {inq} --takeoff {t}`")
@@ -505,8 +512,8 @@ def _draft_rfq_items(a, folder: Path, inq: str, pkg: int) -> None:
     # an estimator's take-off holds what we supply, in stock lengths
     from_rfq = not a.takeoff
     extras = load_offer_extras([pkg]) if pkg in (2, 3, 4, 5) else None
-    d = make_skid_draft(inq, need, load_library(dirs), jobs, pkg=f"pkg{pkg}",
-                        exclude_job=inq if a.as_new else None, client_equipment=from_rfq,
+    d = make_skid_draft(inq, need, lib, jobs, pkg=f"pkg{pkg}",
+                        exclude_job=excl, client_equipment=from_rfq,
                         stock_allowance=STOCK_ALLOWANCE if from_rfq else 0.0, extras=extras)
     d.flags = flags + d.flags
     if a.takeoff:
