@@ -63,6 +63,9 @@ ESTIMATOR_RATES = {
 WEIGHED_SHARE = 0.7  # back-test sweep: 0.5 32.6 %, 0.7 32.0 %, 0.85 37.5 %, 0.95 39.0 % (all P2-P5)
 SCALE_WARN = 3      # material outside 1/3x .. 3x of the similar past jobs -> flag
 MISREAD_TOTAL = 1e9   # no UEM job comes near AED 1 bn: such a total is a misread sheet
+# neighbour score = text similarity - weight x |log size difference|, per package. Leave-one-out on the past
+# jobs' own material (2 Jan): P5 31.3 -> 16.3 % (w 0.05 19.3, 0.15 19.8); P2 16.5 -> 21.8 %, so P2-4 keep 0
+SIZE_WEIGHT = {"pkg5": 0.1}
 K_JOBS = 3          # back-test of the total/material ratio: item-list wording k=3 21.6 %, package median 30 %, size 30 %
 
 
@@ -196,7 +199,15 @@ def make_skid_draft(inquiry_id: str, need: list[dict], lib: pd.DataFrame, jobs: 
         pool = pool[(pool["weighed_share"] > WEIGHED_SHARE) & (pool["kg"] > 0)]
     if material > 0 and len(pool):
         sim = pd.Series(text_similarity(query, list(pool["text"])), index=pool.index)
-        near = pool.assign(sim=sim.round(3)).nlargest(K_JOBS, "sim")
+        score = sim
+        w = SIZE_WEIGHT.get(pkg or "", 0.0)
+        base = kg if by_kg else material
+        if w and base > 0:
+            # complete packages run from AED 1k to 1.5 M; the add-on share falls as the job grows, so the
+            # neighbours must also be of a like size (log of kg or of material)
+            size = pool["kg"] if by_kg else pool["material"]
+            score = sim - w * (size.clip(lower=1e-9).map(math.log) - math.log(base)).abs()
+        near = pool.assign(sim=sim.round(3), score=score).nlargest(K_JOBS, "score")
         names = ", ".join(f"{r.job} ({r.pkg[3:]})" for r in near.itertuples())
         typical = float(median(near["material"]))
         if typical > 0 and not 1 / SCALE_WARN <= material / typical <= SCALE_WARN:

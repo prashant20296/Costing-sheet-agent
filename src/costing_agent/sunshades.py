@@ -6,6 +6,9 @@ How P9 costing sheets are built (seen in 6 jobs): the GRP part is bought from a 
               selling price = moulder price x markup of the past tabs with the closest wording
                               ('only GRP portion' ~1.6x; with steel mounting 2-7x)
   steel items (racks, shelters, houses, frames without GRP words): enclosure.py (package 1 tabs)
+  GRP items larger than any past tab: selling price per piece of the past offer lines nearest in size and scope
+              (GRP only / with mounting / plain), scaled by area^0.8 (back-test 2 Jan: 33 % on items > 1.6 m2,
+              which were left unpriced before; on small items the tab method stays, 33 % vs 38 %)
   services    (PMI, NDT, documents, packing, calculations): not priced, flagged
 """
 from __future__ import annotations
@@ -26,6 +29,16 @@ K, W_TEXT = 3, 2.0
 MARKUP_BY = "size"   # past tabs giving the markup: nearest by size (back-test: size 39.4 %, wording 39.5 %, all 58.7 %)
 SERVICE = re.compile(r"\bpmi\b|\bndt\b|documentation|packing|calculation|certificat|inspection|\bdpt\b", re.I)
 GRP = re.compile(r"\bgrp\b|\bfrp\b|fib(re|er)\s*glass|sunshade|sun\s*shade", re.I)
+GRP_WORD = re.compile(r"\bgrp\b|\bfrp\b|fib(re|er)\s*glass", re.I)
+STAINLESS = re.compile(r"ss\s*316|ss\s*304|stainless", re.I)
+# not GRP-priced references: stainless enclosures 'with SS316 sunshade', racks and shelters with a GRP canopy,
+# electrical shelters 'with modules'
+NOT_GRP_REF = re.compile(r"ss\s*316|ss\s*304|stainless|\brack\b|shelter|\bshed\b|\bmodules?\b", re.I)
+# scope of a GRP line, for the offer-line fallback: the same size sells at 124 AED (GRP portion only) and 550 AED
+# (with mounting accessories)
+ONLY_GRP = re.compile(r"only\s*(the\s*)?grp|grp\s*portion\s*only|only\s*frp|supply\s*of\s*material\s*of", re.I)
+MOUNT = re.compile(r"mounting|support|bracket|\bstand|\bleg\b|self[\s-]*standing|canopy|cabinet|enclosure|house", re.I)
+K_OFFER, OFFER_EXP, SCOPE_PENALTY = 5, 0.8, 2.0
 
 
 STEEL = re.compile(r"\brack|\bframe|\bstand\b|shelter|\bshed\b|\bhouse\b|structure|canopy\s*assembly", re.I)
@@ -38,7 +51,8 @@ def kind_of(text) -> str:
     if SERVICE.search(t) and not parse_dims(t):
         return "service"
     if GRP.search(t):
-        return "grp"
+        # a steel product with a sunshade is steel; GRP/FRP named keeps it GRP ('shelter wall GRP 4mm')
+        return "steel" if STEEL.search(t) and not GRP_WORD.search(t) else "grp"
     return "steel" if STEEL.search(t) else "grp"
 
 
@@ -71,6 +85,64 @@ def load_grp_tabs(batch_dir: Path) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def scope_of(text) -> str:
+    t = str(text or "")
+    return "only" if ONLY_GRP.search(t) else "mount" if MOUNT.search(t) else "plain"
+
+
+def load_grp_offers(batch_dirs) -> pd.DataFrame:
+    """Past offer lines of sized GRP items: selling price per piece in today's money, box area and scope.
+    Package 9 offers, plus package 1 lines that name GRP/FRP (stainless sunshades and enclosures are left out)."""
+    rows = []
+    for bdir in batch_dirs:
+        bdir = Path(bdir)
+        p9 = bdir.parent.name == "pkg9"
+        for f in sorted(bdir.glob("*/*.json")):
+            try:
+                offer = json.loads(f.read_text(encoding="utf-8")).get("offer") or {}
+            except (OSError, ValueError):
+                continue
+            for ln in offer.get("items") or []:
+                t = (ln.get("description") or "").strip()
+                rate = ln.get("rate") if (ln.get("rate") or 0) > 1 else (
+                    ln["total"] / ln["qty"] if ln.get("total") and ln.get("qty") else None)
+                if not t or not rate or rate < 10 or kind_of(t) != "grp":
+                    continue
+                if not (GRP_WORD.search(t) or p9) or NOT_GRP_REF.search(t):
+                    continue
+                dims = parse_dims(t)
+                area = box_area_m2(dims) if dims else None
+                if not area:
+                    continue
+                rows.append({"job": f.parent.name, "text": t, "area_m2": area, "scope": scope_of(t),
+                             "sell_unit": round(rate * escalation(f.parent.name), 2)})
+    return pd.DataFrame(rows, columns=["job", "text", "area_m2", "scope", "sell_unit"])
+
+
+def price_from_offers(it: "P9Item", offers: pd.DataFrame, exclude: str | None = None) -> bool:
+    """Selling price per piece from the past offer lines nearest in size, same scope preferred."""
+    pool = offers[offers["job"] != exclude] if exclude and len(offers) else offers
+    if pool is None or len(pool) < K_OFFER or not it.area_m2:
+        return False
+    scope = scope_of(it.label)
+    d = (pool["area_m2"].map(math.log) - math.log(it.area_m2)).abs() + SCOPE_PENALTY * (pool["scope"] != scope)
+    if it.area_m2 > 2 * pool["area_m2"].max():
+        it.flags.append(f"{it.area_m2:.1f} m2 is far larger than any past GRP tab or offer line "
+                        f"({pool['area_m2'].max():.1f} m2): not priced, get the moulder's quote")
+        return True          # handled: no number (back-test: the 69 m2 analyser house came out 92 % low)
+    near = pool.assign(d=d).nsmallest(K_OFFER, "d")
+    unit = float(median(near["sell_unit"] / near["area_m2"] ** OFFER_EXP)) * it.area_m2 ** OFFER_EXP
+    it.unit_price = round(unit, 2)
+    it.refs = [f"{r.job} offer line {r.area_m2:.1f} m2 ({r.scope}): {r.sell_unit:,.0f}/pc" for r in near.itertuples()]
+    it.costs = [("grp_item_from_past_offers", "per_unit", it.qty, it.unit_price, round(it.unit_price * it.qty, 2),
+                 f"median selling price of the {len(near)} past offer lines nearest in size and scope, "
+                 f"scaled by area^{OFFER_EXP}")]
+    it.flags.append(f"{it.area_m2:.1f} m2 is larger than any past GRP costing tab: priced from past offer lines "
+                    f"({near['area_m2'].min():.1f}-{near['area_m2'].max():.1f} m2, back-test ~33 % off); "
+                    "get the moulder's quote")
+    return True
+
+
 @dataclass
 class P9Item:
     label: str
@@ -86,12 +158,17 @@ class P9Item:
     flags: list = field(default_factory=list)
 
 
-def price_grp(it: P9Item, grp: pd.DataFrame, exclude: str | None = None) -> P9Item:
+def price_grp(it: P9Item, grp: pd.DataFrame, exclude: str | None = None,
+              offers: pd.DataFrame | None = None) -> P9Item:
     pool = grp[grp["job"] != exclude] if exclude else grp
     if not it.area_m2 or pool.empty:
+        if it.area_m2 and offers is not None and price_from_offers(it, offers, exclude):
+            return it
         it.flags.append("no size or no past GRP tab: estimator to price (moulder quote)")
         return it
     if it.area_m2 > 2 * pool["area_m2"].max():
+        if offers is not None and price_from_offers(it, offers, exclude):
+            return it
         # back-test: GRP items beyond the past sizes came out a median 110 % off; no number is better
         it.flags.append(f"{it.area_m2:.1f} m2 is far larger than any past GRP tab ({pool['area_m2'].max():.1f} m2): "
                         "not priced, get the moulder's quote")
@@ -146,16 +223,21 @@ class P9Draft:
 
 
 def make_p9_draft(inquiry_id: str, lines: list[tuple[str, float | None]], grp: pd.DataFrame,
-                  p1_tabs: pd.DataFrame, exclude_job: str | None = None) -> P9Draft:
+                  p1_tabs: pd.DataFrame, exclude_job: str | None = None,
+                  offers: pd.DataFrame | None = None) -> P9Draft:
+    """offers: load_grp_offers(), for GRP items larger than any past tab (None: those are left unpriced)."""
     items = []
     for text, qty in lines:
         dims = parse_dims(text)
         it = P9Item(label=str(text), qty=qty or parse_qty(text) or 1.0, kind=kind_of(text), dims=dims,
                     area_m2=box_area_m2(dims) if dims else None)
+        if it.kind == "grp" and STAINLESS.search(it.label) and not GRP_WORD.search(it.label):
+            # back-test: priced as GRP -50 %, with the package 1 model +134 %: neither fits, the estimator prices it
+            it.flags.append("stainless sunshade priced from GRP references: price the sheet metal")
         if it.kind == "service":
             it.flags.append("service line: estimator to price")
         elif it.kind == "grp":
-            price_grp(it, grp, exclude_job)
+            price_grp(it, grp, exclude_job, offers)
         else:
             price_steel(it, p1_tabs, exclude_job)
         items.append(it)

@@ -253,7 +253,7 @@ def _draft_p9(a) -> None:
     import json
     from .draft_xlsx import write_p9_draft
     from .enclosure import load_tabs
-    from .sunshades import load_grp_tabs, make_p9_draft
+    from .sunshades import load_grp_offers, load_grp_tabs, make_p9_draft
     b9 = a.batch if a.batch != Path("data/interim/packages/pkg8/batch") else Path("data/interim/packages/pkg9/batch")
     lines: list[tuple[str, float | None]] = [(t, None) for t in a.item]
     if a.from_offer:
@@ -264,8 +264,9 @@ def _draft_p9(a) -> None:
     if not lines:
         raise SystemExit("package 9 needs the items: --item \"GRP sunshade 450 (W) x 400 (D) x 300 (H) - 50 Nos\" "
                          "(repeat per item), or --from-offer for a back-test")
-    d = make_p9_draft(a.inquiry, lines, load_grp_tabs(b9), load_tabs(b9.parent.parent / "pkg1" / "batch"),
-                      exclude_job=a.inquiry)
+    b1 = b9.parent.parent / "pkg1" / "batch"
+    d = make_p9_draft(a.inquiry, lines, load_grp_tabs(b9), load_tabs(b1), exclude_job=a.inquiry,
+                      offers=load_grp_offers([b9, b1]))
     path = write_p9_draft(d, a.out / f"{a.inquiry}_draft.xlsx")
     print(f"{path}: {len(d.items)} lines, draft total {d.final_total:,.2f}, {len(d.flags)} flags")
     for it in d.items:

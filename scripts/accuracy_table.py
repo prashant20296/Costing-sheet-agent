@@ -77,12 +77,13 @@ if j9.is_file() and i9.is_file():
     j, i = pd.read_csv(j9, dtype={"inquiry_id": str}), pd.read_csv(i9, dtype={"inquiry_id": str})
     g = j["gap_pct"].dropna().abs()
     ig = i["gap_pct"].dropna().abs()
-    rows[9].update(generator="GRP: moulder price/m2 x markup of nearest past tabs; steel items via P1 model",
+    rows[9].update(generator="GRP: moulder price/m2 x markup of nearest past tabs; larger items from past offer "
+                             "lines by size and scope; steel items via P1 model",
                    jobs_tested=len(g), median_gap_job_pct=round(g.median(), 1),
                    within_20_job=f"{(g <= 20).mean():.0%}", items_tested=len(ig),
                    median_gap_item_pct=round(ig.median(), 1),
-                   note=f"only {len(ig)} of {len(i)} offer lines priced: GRP items larger than any past tab and "
-                        "services are left to the estimator / moulder quote")
+                   note=f"{len(ig)} of {len(i)} offer lines priced; services and GRP items over twice the largest "
+                        "past size are left to the estimator / moulder quote")
 for js in (IN / "backtest_pkg2-5_jobs.csv", IN / "backtest_pkg10-11_jobs.csv"):
     if not js.is_file():
         continue

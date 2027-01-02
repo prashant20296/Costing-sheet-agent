@@ -14,12 +14,15 @@ import pandas as pd
 
 sys.path.insert(0, "src")
 from costing_agent.enclosure import load_tabs  # noqa: E402
-from costing_agent.sunshades import load_grp_tabs, make_p9_draft  # noqa: E402
+from costing_agent.sunshades import load_grp_offers, load_grp_tabs, make_p9_draft  # noqa: E402
 from costing_agent.rules import job_dates, set_price_date, to_job_date  # noqa: E402
 
 B9, B1 = Path("data/interim/packages/pkg9/batch"), Path("data/interim/packages/pkg1/batch")
 grp, p1 = load_grp_tabs(B9), load_tabs(B1)
 print(len(grp), "past GRP tabs from", grp["job"].nunique(), "jobs;", len(p1), "P1 tabs")
+OFFERS = load_grp_offers([B9, B1])
+USE_OFFERS = "--no-offers" not in sys.argv     # compare with the tab-only draft
+print(len(OFFERS), "past GRP offer lines")
 items_out, jobs_out = [], []
 for f in sorted(B9.glob("*/*.json")):
     offer = json.loads(f.read_text(encoding="utf-8")).get("offer") or {}
@@ -33,7 +36,10 @@ for f in sorted(B9.glob("*/*.json")):
         continue
     set_price_date(job_dates().get(f.parent.name))   # steel items follow the steel index: price at this job's date
     grp, p1 = load_grp_tabs(B9), load_tabs(B1)
-    d = make_p9_draft(f.parent.name, [(t, q) for t, q, _ in lines], grp, p1, exclude_job=f.parent.name)
+    # offer lines of a re-issued inquiry (same wording under another number) would leak this job's own prices
+    offers = OFFERS[~OFFERS["text"].isin({t for t, _, _ in lines})]
+    d = make_p9_draft(f.parent.name, [(t, q) for t, q, _ in lines], grp, p1, exclude_job=f.parent.name,
+                      offers=offers if USE_OFFERS else None)
     to_job_date(d, f.parent.name)            # today's money -> money of the offer's date
     for it, (t, q, rate) in zip(d.items, lines):
         items_out.append({"inquiry_id": f.parent.name, "description": t[:100], "kind": it.kind,
